@@ -136,7 +136,7 @@ function M.setup(opts)
   rex.action({
     name = "screensaver_start",
     title = "Start Screensaver",
-    description = "Open a saver in a floating pane over this window. Any key closes it.",
+    description = "Open a saver in a floating pane over this window",
     category = "Screensaver",
     keywords = "screen saver idle lock dvd float",
     args = { name = "string?" },

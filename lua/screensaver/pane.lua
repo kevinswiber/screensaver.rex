@@ -19,13 +19,14 @@ local RUN = 'exec "${REX_BIN_DIR:+$REX_BIN_DIR/}rex" --autostart=false do "$0" -
 
 ---The terminal options that run a saver.
 ---@param saver ScreensaverSaver
+---@param options ScreensaverOptions
 ---@return table
-function M.block_options(saver)
+function M.block_options(saver, options)
   if saver.command then
     -- Through the login shell, so that the program is found on the person's PATH.
     return { command = saver.command }
   end
-  local args, err = rex.json.encode({ saver = saver.path, name = saver.name })
+  local args, err = rex.json.encode({ saver = saver.path, name = saver.name, wake = options.wake })
   if not args then
     error(err, 0)
   end
@@ -78,7 +79,7 @@ function M.show(session_id, saver, options)
     bounds = options.bounds,
     -- Focused, so that the key that wakes the saver goes to it and not to the pane below.
     focus = true,
-    layout = rex.layout.block({ flavor = M.FLAVOR, label = M.LABEL, options = M.block_options(saver) }),
+    layout = rex.layout.block({ flavor = M.FLAVOR, label = M.LABEL, options = M.block_options(saver, options) }),
   })
   if not result then
     return nil, err

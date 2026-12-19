@@ -22,6 +22,9 @@ function M.expand(path)
   return path
 end
 
+-- The kinds of input that can wake a saver.
+M.WAKE_KINDS = { "key", "click", "scroll", "move" }
+
 ---@class ScreensaverOptions
 M.defaults = {
   -- Minutes without a key, click, or pointer move before a saver starts. 0 never starts one.
@@ -43,6 +46,8 @@ M.defaults = {
   idle_platform = false,
   -- Which sessions get a saver on idle: "attached" for the ones a Rex app has open, or "all".
   sessions = "attached",
+  -- What wakes a saver: any of "key", "click", "scroll", and "move", which is the pointer moving.
+  wake = { "key", "click", "scroll", "move" },
   -- A key that starts the saver, such as "ctrl+cmd+l". false for none.
   key = false,
   -- Whether to run the background watcher that starts savers on idle and closes them when
@@ -67,6 +72,30 @@ local function is_strings(value)
   end
   for _, item in ipairs(value) do
     if type(item) ~= "string" then
+      return false
+    end
+  end
+  return true
+end
+
+---@param list string[]
+---@param wanted string
+---@return boolean
+local function has(list, wanted)
+  for _, item in ipairs(list) do
+    if item == wanted then
+      return true
+    end
+  end
+  return false
+end
+
+---Whether every kind of input wakes a saver, so that nobody has to tell them apart.
+---@param wake string[] The resolved `wake` option.
+---@return boolean
+function M.wakes_on_all(wake)
+  for _, kind in ipairs(M.WAKE_KINDS) do
+    if not has(wake, kind) then
       return false
     end
   end
@@ -156,6 +185,22 @@ function checks.sessions(value)
   return value == "attached" or value == "all", '"attached" or "all"'
 end
 
+function checks.wake(value)
+  local expected = '"key", "click", "scroll", or "move", or a list of them'
+  if type(value) == "string" then
+    value = { value }
+  end
+  if not is_strings(value) then
+    return false, expected
+  end
+  for _, kind in ipairs(value) do
+    if not has(M.WAKE_KINDS, kind) then
+      return false, expected
+    end
+  end
+  return true
+end
+
 function checks.key(value)
   return value == false or (type(value) == "string" and value ~= ""), "a key or false"
 end
@@ -204,6 +249,9 @@ function M.resolve(opts)
     options.rex_cli = M.expand(options.rex_cli)
   end
   options.state_dir = M.expand(options.state_dir)
+  if type(options.wake) == "string" then
+    options.wake = { options.wake }
+  end
   return options
 end
 

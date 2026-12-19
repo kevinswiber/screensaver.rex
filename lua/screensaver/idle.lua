@@ -7,6 +7,9 @@
 --   platform  the `info.platform` of the Rex apps whose person this measures, such as "macos",
 --             or nil when it could be any of them
 --   seconds   a function returning the idle time in seconds, or nil and why not
+--   since     the same, counting only the kinds of input it is given, such as { "key", "click" }.
+--             Left out when the platform can't tell them apart: then a saver that doesn't wake on
+--             every kind only wakes on the input that reaches its own pane.
 --
 -- To support another platform, add a function to `M.providers` that returns such a table, or
 -- nil when it doesn't apply to this machine, and add its name to `M.auto`. Until then, the
@@ -20,6 +23,7 @@ local M = {}
 ---@field name string
 ---@field platform? string
 ---@field seconds fun(): number?, string?
+---@field since? fun(kinds: string[]): number?, string?
 
 ---The idle time in what `ioreg -c IOHIDSystem` prints: nanoseconds since the last key, click,
 ---or pointer move on this Mac.
@@ -76,6 +80,22 @@ function M.providers.command(options, exec)
   }
 end
 
+-- The CGEventType numbers behind each kind of input. A modifier pressed alone is a key, and
+-- moving with a button held is a move.
+local MAC_EVENTS = {
+  key = { 10, 12 },
+  click = { 1, 3, 25 },
+  scroll = { 22 },
+  move = { 5, 6, 7, 27 },
+}
+-- Prints the seconds since the last event of any of the types it is given. The 1 is the HID
+-- system's own record, the one HIDIdleTime is about. Reading it needs no permission.
+local MAC_SINCE = [[
+ObjC.import("CoreGraphics");
+function run(types) {
+  return Math.min(...types.map(t => $.CGEventSourceSecondsSinceLastEventType(1, Number(t)))).toFixed(3);
+}]]
+
 -- macOS: the HID system's idle time, the same clock the system screen saver uses.
 function M.providers.mac(_, exec)
   local argv = { "/usr/sbin/ioreg", "-c", "IOHIDSystem", "-r", "-d", "1", "-k", "HIDIdleTime" }
@@ -85,7 +105,16 @@ function M.providers.mac(_, exec)
   if not seconds() then
     return nil
   end
-  return { name = "mac", platform = "macos", seconds = seconds }
+  local function since(kinds)
+    local since_argv = { "/usr/bin/osascript", "-l", "JavaScript", "-e", MAC_SINCE }
+    for _, kind in ipairs(kinds) do
+      for _, event in ipairs(MAC_EVENTS[kind]) do
+        since_argv[#since_argv + 1] = tostring(event)
+      end
+    end
+    return ask(exec, since_argv, M.parse_seconds)
+  end
+  return { name = "mac", platform = "macos", seconds = seconds, since = since }
 end
 
 -- The order `idle = "auto"` tries providers in.

@@ -222,7 +222,7 @@ end)
 
 check.test("start opens the saver in a focused floating pane over the active window", function()
   reset()
-  setup({ bounds = { 0.1, 0.1, 0.8, 0.8 } })
+  setup({ bounds = { 0.1, 0.1, 0.8, 0.8 }, wake = "key" })
   check.eq(run("screensaver_start"), { saver = "dvd", block_id = "block:new" })
   local layers = called("session.new_layer")
   check.eq(#layers, 1)
@@ -235,7 +235,7 @@ check.test("start opens the saver in a focused floating pane over the active win
   local command = block.options.command
   check.eq({ command[1], command[2], command[5] }, { "/bin/sh", "-c", "<json>" })
   check.eq(command[4], root_dir .. "/lua/screensaver/run.lua")
-  check.eq(calls.encoded, { saver = root_dir .. "/lua/screensaver/savers/dvd.lua", name = "dvd" })
+  check.eq(calls.encoded, { saver = root_dir .. "/lua/screensaver/savers/dvd.lua", name = "dvd", wake = { "key" } })
 end)
 
 check.test("start takes a saver by name, and runs a command saver through the shell", function()
@@ -291,7 +291,7 @@ check.test("list gives every saver and where it comes from", function()
   for index, saver in ipairs(run("screensaver_list").savers) do
     names[index] = saver.name .. ":" .. saver.source
   end
-  check.eq(names, { "clock:option", "dvd:builtin" })
+  check.eq(names, { "clock:option", "dvd:builtin", "pipes:builtin", "starfield:builtin" })
 end)
 
 check.test("choose starts the saver picked from the list", function()
@@ -303,7 +303,7 @@ check.test("choose starts the saver picked from the list", function()
   for index, item in ipairs(calls.picks[1].items) do
     ids[index] = item.id
   end
-  check.eq(ids, { "clock", "dvd" })
+  check.eq(ids, { "clock", "dvd", "pipes", "starfield" })
 end)
 
 check.test("choose does nothing when the list is dismissed", function()

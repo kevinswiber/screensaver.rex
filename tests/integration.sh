@@ -95,7 +95,7 @@ REX_SERVER="unix://$base/rex.sock"
 export REX_SERVER
 HOME="$base/home" XDG_CONFIG_HOME="$base/xdg/config" XDG_DATA_HOME="$base/xdg/data" \
   XDG_STATE_HOME="$base/xdg/state" SCREENSAVER_TEST_IDLE_FILE="$idle_file" \
-  SCREENSAVER_TEST_SAVERS="$base/savers" \
+  SCREENSAVER_TEST_SAVERS="$base/savers" SCREENSAVER_TEST_WAKE_FILE="$base/wake" \
   "$rex_bin" server run --listen "$REX_SERVER" --state-dir "$base/state" --restore=false \
   --config "$root/tests/config.lua" > "$base/server.log" 2>&1 < /dev/null &
 server_pid=$!
@@ -206,7 +206,7 @@ expect_match "the watcher reads the idle command" "$(cat "$state/watcher.log" 2>
 out=$(act screensaver_list)
 expect "list has what ships, the directory's savers, and the option's" \
   "$(printf '%s' "$out" | jq -r '[.savers[] | .name + ":" + .source] | join(",")')" \
-  "broken:dir,clock:option,dvd:builtin,pulse:dir"
+  "broken:dir,clock:option,dvd:builtin,pipes:builtin,pulse:dir,starfield:builtin"
 
 # The idle clock is made up, so the test has to say what a real hand would: `here` before
 # anything the person does. Left alone for three seconds, the watcher takes them for gone.
@@ -234,6 +234,23 @@ rex_ send -s "$session" -b "$block" x >/dev/null 2>&1
 until_count 0
 expect "a key closes the saver" "$(saver_count)" "0"
 expect "and the focus goes back to the pane below" "$(focused)" "$shell"
+
+# The other savers that ship.
+here
+block=$(act screensaver_start name=pipes | jq -r .block_id)
+until_screen "$block" "━"
+expect_match "pipes are on screen" "$(screen "$block")" "━"
+expect "and on black, in every cell" "$(off_black "$block")" "0"
+act screensaver_stop >/dev/null
+until_count 0
+
+here
+block=$(act screensaver_start name=starfield | jq -r .block_id)
+until_screen "$block" "•"
+expect_match "stars are on screen" "$(screen "$block")" "•"
+expect "and on black too, in every cell" "$(off_black "$block")" "0"
+act screensaver_stop >/dev/null
+until_count 0
 
 # A saver from the person's directory, a broken one, and a command.
 here
@@ -338,10 +355,57 @@ expect "after a reload there is still one watcher" "$(watchers | grep -c .)" "1"
 here
 away
 until_count 1
-sleep 2
+# Longer than the margin in which input counts as the hand that started the saver.
+sleep 3
 expect "and it starts exactly one saver" "$(saver_count)" "1"
 here
 until_count 0
+
+# With wake = "key", only a key closes a saver: not the pointer, a click, or the wheel, and not
+# the idle clock either, which can't say here what kind of input it saw.
+echo key > "$base/wake"
+rex_ config reload >/dev/null 2>&1
+i=0
+until [ "$(grep -c 'replaced by a newer watcher' "$state/watcher.log" 2>/dev/null)" = "2" ] || [ $i -ge 175 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+here
+sleep 2
+away
+until_count 1
+block=$(savers)
+until_screen "$block" VIDEO
+sleep 3
+here
+printf '\033[<35;10;10M\033[<35;30;15M\033[<0;30;15M\033[<0;30;15m\033[<64;30;15M' |
+  rex_ send -s "$session" -b "$block" >/dev/null
+sleep 4
+expect "with wake = key, the mouse leaves the saver up" "$(savers)" "$block"
+rex_ send -s "$session" -b "$block" x >/dev/null
+until_count 0
+expect "and a key closes it" "$(saver_count)" "0"
+
+# With wake = "click", a key doesn't, except to close a saver that failed and says to press one.
+echo click > "$base/wake"
+rex_ config reload >/dev/null 2>&1
+here
+block=$(act screensaver_start | jq -r .block_id)
+until_screen "$block" VIDEO
+sleep 1
+rex_ send -s "$session" -b "$block" x >/dev/null
+sleep 1
+expect "with wake = click, a key leaves the saver up" "$(savers)" "$block"
+printf '\033[<0;30;15M' | rex_ send -s "$session" -b "$block" >/dev/null
+until_count 0
+expect "and a click closes it" "$(saver_count)" "0"
+here
+block=$(act screensaver_start name=broken | jq -r .block_id)
+until_screen "$block" boom
+sleep 1
+rex_ send -s "$session" -b "$block" x >/dev/null
+until_count 0
+expect "a key still closes a saver that failed" "$(saver_count)" "0"
 
 # The watcher doesn't outlive its server.
 rex_ api call server.stop >/dev/null 2>&1

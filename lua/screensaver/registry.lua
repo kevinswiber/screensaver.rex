@@ -7,7 +7,7 @@ local M = {}
 local here = debug.getinfo(1, "S").source:gsub("^@", "")
 -- The savers that ship with the plugin, one file each.
 M.builtin_dir = here:gsub("[^/]+$", "") .. "savers"
-M.builtin = { "dvd" }
+M.builtin = { "dvd", "pipes", "starfield" }
 
 ---@class ScreensaverSaver
 ---@field name string

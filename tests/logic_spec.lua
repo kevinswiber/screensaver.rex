@@ -1,5 +1,5 @@
 -- Tests for the code that never calls Rex: the saver kit, the screen, input, the idle policy,
--- idle providers, options, the saver registry, and the DVD saver itself.
+-- idle providers, options, the saver registry, and the savers that ship.
 --
 --   luajit tests/logic_spec.lua
 --   lua tests/logic_spec.lua
@@ -173,11 +173,13 @@ check.test("a size report is read, whole or in pieces", function()
   check.eq(input:pending(), false)
 end)
 
-check.test("mouse reports say whether the pointer moved or a button did", function()
+check.test("mouse reports tell a move, a click, and the wheel apart", function()
   local input = Input.new()
-  check.eq(input:feed("\27[<35;10;20M"), { { type = "mouse", x = 10, y = 20, moved = true } })
-  check.eq(input:feed("\27[<0;10;20M"), { { type = "mouse", x = 10, y = 20, moved = false } })
-  check.eq(input:feed("\27[<64;1;1M"), { { type = "mouse", x = 1, y = 1, moved = false } })
+  check.eq(input:feed("\27[<35;10;20M"), { { type = "move", x = 10, y = 20 } })
+  -- Moved with a button held.
+  check.eq(input:feed("\27[<32;10;20M"), { { type = "move", x = 10, y = 20 } })
+  check.eq(input:feed("\27[<0;10;20M"), { { type = "click", x = 10, y = 20 } })
+  check.eq(input:feed("\27[<64;1;1M"), { { type = "scroll", x = 1, y = 1 } })
 end)
 
 check.test("anything else is a key", function()
@@ -229,6 +231,42 @@ check.test("the input that started a saver doesn't wake it", function()
   check.eq((Policy.tick(state, 0.2, 1000)), nil)
   check.eq((Policy.tick(state, 1.2, 1001)), nil)
   check.eq((Policy.tick(state, 3.4, 1003)), nil)
+end)
+
+check.test("when only some input wakes, other input is looked into once and left alone", function()
+  local state = Policy.new(300)
+  Policy.shown(state, "block:a", 1000)
+  local asked, answer = 0, 400
+  local function waking()
+    asked = asked + 1
+    return answer
+  end
+  -- Nothing touched: no need to ask.
+  check.eq((Policy.tick(state, 310, 1010, waking)), nil)
+  check.eq(asked, 0)
+  -- The pointer moved at 1010, and the last key is from before the saver.
+  check.eq((Policy.tick(state, 1, 1011, waking)), nil)
+  check.eq(asked, 1)
+  for now = 1012, 1060 do
+    check.eq((Policy.tick(state, now - 1010, now, waking)), nil)
+  end
+  -- Once more or twice in case the clocks disagree, and then not again.
+  check.eq(asked <= 4, true)
+  -- A key, right after another move.
+  answer = 0.4
+  check.eq((Policy.tick(state, 0.1, 1061, waking)), "wake")
+end)
+
+check.test("input that can't be told apart doesn't wake, and is asked about again", function()
+  local state = Policy.new(300)
+  Policy.shown(state, "block:a", 1000)
+  local answer
+  local function waking()
+    return answer
+  end
+  check.eq((Policy.tick(state, 1, 1010, waking)), nil)
+  answer = 11
+  check.eq((Policy.tick(state, 11, 1020, waking)), "wake")
 end)
 
 check.test("a saver that someone touched takes the others with it", function()
@@ -293,6 +331,27 @@ check.test("auto uses the Mac provider where ioreg answers", function()
   check.eq(provider.seconds(), 336.034399208)
 end)
 
+check.test("the Mac provider asks for only the kinds of input it is given", function()
+  local asked
+  local answer = exec_with({ ["/usr/sbin/ioreg"] = IOREG, ["/usr/bin/osascript"] = "12.345\n" })
+  local provider = Idle.pick(options(), function(argv)
+    asked = argv
+    return answer(argv)
+  end)
+  ---@cast provider -nil
+  check.eq(provider.since({ "key", "click" }), 12.345)
+  local events = {}
+  for index = 6, #asked do
+    events[#events + 1] = asked[index]
+  end
+  check.eq(events, { "10", "12", "1", "3", "25" })
+  -- Every kind that the option takes has events behind it.
+  for _, kind in ipairs(Options.WAKE_KINDS) do
+    check.eq(provider.since({ kind }), 12.345)
+    check.eq(#asked > 5, true)
+  end
+end)
+
 check.test("auto prefers an idle command, and passes on its platform", function()
   local exec = exec_with({ ["/usr/sbin/ioreg"] = IOREG, ["my-idle"] = "7\n" })
   local provider = Idle.pick(options({ idle_command = { "my-idle" }, idle_platform = "windows" }), exec)
@@ -348,6 +407,19 @@ check.test("a typo is an error that names the option", function()
   end, "the sessions option must be")
 end)
 
+check.test("everything wakes a saver unless the wake option says what does", function()
+  check.eq(Options.wakes_on_all(options().wake), true)
+  check.eq(options({ wake = "key" }).wake, { "key" })
+  local some = options({ wake = { "key", "click" } })
+  check.eq(some.wake, { "key", "click" })
+  check.eq(Options.wakes_on_all(some.wake), false)
+  for _, wrong in ipairs({ "mouse", {}, { "key", "mouse" }, false }) do
+    check.raises(function()
+      Options.resolve({ wake = wrong })
+    end, "the wake option must be")
+  end
+end)
+
 check.test("a leading ~ is the home directory", function()
   local home = os.getenv("HOME") or ""
   check.eq(Options.resolve({ dir = "~/savers", state_dir = "~" }).dir, home .. "/savers")
@@ -391,8 +463,8 @@ check.test("names lists what ships, the directory's Lua files, and the option", 
     listed = argv
     return { ok = true, stdout = "matrix.lua\nnotes.txt\nbad name.lua\nrain.lua\n" }
   end
-  local resolved = options({ dir = "/savers", savers = { pipes = { command = { "pipes.sh" } }, rain = false } })
-  check.eq(Registry.names(resolved, exec), { "dvd", "matrix", "pipes" })
+  local resolved = options({ dir = "/savers", savers = { bonsai = { command = { "cbonsai" } }, rain = false } })
+  check.eq(Registry.names(resolved, exec), { "bonsai", "dvd", "matrix", "pipes", "starfield" })
   check.eq(listed, { "/bin/ls", "-1", "/savers" })
 end)
 
@@ -507,6 +579,163 @@ check.test("a window smaller than the logo still draws what fits", function()
   if #cells == 0 or #cells > 40 then
     error("expected some of the logo, got " .. #cells .. " cells")
   end
+end)
+
+-- The pipes
+
+local pipes = dofile(root_dir .. "/lua/screensaver/savers/pipes.lua")
+
+-- The directions each piece opens to, as steps to the next cell.
+local UP, RIGHT, DOWN, LEFT = "0,-1", "1,0", "0,1", "-1,0"
+local OPENINGS = {
+  ["┃"] = { [UP] = true, [DOWN] = true },
+  ["━"] = { [LEFT] = true, [RIGHT] = true },
+  ["┏"] = { [DOWN] = true, [RIGHT] = true },
+  ["┓"] = { [DOWN] = true, [LEFT] = true },
+  ["┗"] = { [UP] = true, [RIGHT] = true },
+  ["┛"] = { [UP] = true, [LEFT] = true },
+}
+
+-- Run a saver the way run.lua does, for a number of frames.
+local function play(saver, screen, state, frames, each)
+  for _ = 1, frames do
+    screen.tick = screen.tick + 1
+    if not saver.retained then
+      screen:clear()
+    end
+    saver.frame(screen, state)
+    screen.resized = false
+    if each then
+      each()
+    end
+  end
+end
+
+-- Record what a saver puts on a screen, and fail on anything outside it.
+local function watch_puts(screen)
+  local puts = {}
+  local put = screen.put
+  screen.put = function(self, x, y, text, color)
+    if x < 1 or x + #Kit.glyphs(text) - 1 > self.columns or y < 1 or y > self.rows then
+      error("drew outside the screen at " .. x .. "," .. y)
+    end
+    if text:sub(1, 1) ~= " " then
+      puts[#puts + 1] = { x = x, y = y, glyph = text }
+    end
+    return put(self, x, y, text, color)
+  end
+  return puts
+end
+
+check.test("every saver that ships loads, draws, and sits on black", function()
+  for _, name in ipairs(Registry.builtin) do
+    local found = Registry.find(options(), name)
+    ---@cast found -nil
+    local saver = dofile(found.path)
+    check.eq({ name, type(saver.frame), saver.background }, { name, "function", 0x000000 })
+    local screen = Screen.new(80, 24)
+    play(saver, screen, saver.start(screen), 10)
+    check.eq({ name, next(screen.glyphs) ~= nil }, { name, true })
+  end
+end)
+
+check.test("a pipe's pieces join up, cell after cell", function()
+  local screen = Screen.new(60, 20)
+  local state = pipes.start(screen)
+  play(pipes, screen, state, 1)
+  -- One pipe, so that what is drawn next always belongs to it.
+  state.pipes = { state.pipes[1] }
+  local puts = watch_puts(screen)
+  local joins, turns = 0, 0
+  play(pipes, screen, state, 400)
+  for index = 2, #puts do
+    local from, to = puts[index - 1], puts[index]
+    local dx, dy = to.x - from.x, to.y - from.y
+    -- Farther than one cell is a new pipe, begun somewhere else.
+    if math.abs(dx) + math.abs(dy) == 1 then
+      local step, back = string.format("%d,%d", dx, dy), string.format("%d,%d", -dx, -dy)
+      if not (OPENINGS[from.glyph][step] and OPENINGS[to.glyph][back]) then
+        error(from.glyph .. " doesn't join " .. to.glyph .. " going " .. step)
+      end
+      joins = joins + 1
+      turns = turns + ((to.glyph == "━" or to.glyph == "┃") and 0 or 1)
+    end
+  end
+  if joins < 300 or turns < 20 then
+    error("expected a long pipe with turns, got " .. joins .. " joins and " .. turns .. " turns")
+  end
+end)
+
+check.test("pipes fill the screen, wipe it, and start over", function()
+  local screen = Screen.new(40, 12)
+  local state = pipes.start(screen)
+  local most, emptied, restarted = 0, false, false
+  play(pipes, screen, state, 1500, function()
+    local count = 0
+    for _ in pairs(screen.glyphs) do
+      count = count + 1
+    end
+    most = math.max(most, count)
+    emptied = emptied or (most > 100 and count == 0)
+    restarted = restarted or (emptied and count > 0)
+  end)
+  check.eq({ emptied, restarted }, { true, true })
+end)
+
+check.test("pipes and stars stay on any screen, and through a new size", function()
+  for _, saver in ipairs({ pipes, dofile(root_dir .. "/lua/screensaver/savers/starfield.lua") }) do
+    for _, size in ipairs({ { 1, 1 }, { 2, 1 }, { 1, 5 }, { 7, 3 }, { 200, 50 } }) do
+      local screen = Screen.new(size[1], size[2])
+      local state = saver.start(screen)
+      watch_puts(screen)
+      play(saver, screen, state, 300)
+      screen:resize(30, 10)
+      play(saver, screen, state, 300)
+      screen:resize(3, 2)
+      play(saver, screen, state, 300)
+    end
+  end
+end)
+
+-- The starfield
+
+local starfield = dofile(root_dir .. "/lua/screensaver/savers/starfield.lua")
+
+check.test("stars only come closer, and a new one starts far off", function()
+  local screen = Screen.new(80, 24)
+  local state = starfield.start(screen)
+  play(starfield, screen, state, 1)
+  local before, passed = {}, 0
+  for _ = 1, 400 do
+    for index, star in ipairs(state.stars) do
+      before[index] = { star = star, depth = star.depth }
+    end
+    play(starfield, screen, state, 1)
+    for index, star in ipairs(state.stars) do
+      if star ~= before[index].star then
+        check.eq(star.depth, 1)
+        passed = passed + 1
+      elseif star.depth >= before[index].depth then
+        error("a star stood still or went away")
+      end
+    end
+  end
+  if passed < 100 then
+    error("expected stars to keep passing, got " .. passed)
+  end
+end)
+
+check.test("there are as many stars as the window has room for", function()
+  local screen = Screen.new(80, 24)
+  local state = starfield.start(screen)
+  play(starfield, screen, state, 1)
+  check.eq(#state.stars, 120)
+  screen:resize(20, 5)
+  play(starfield, screen, state, 1)
+  check.eq(#state.stars, 10)
+  screen:resize(400, 100)
+  play(starfield, screen, state, 1)
+  check.eq(#state.stars, 500)
 end)
 
 check.finish("logic_spec")

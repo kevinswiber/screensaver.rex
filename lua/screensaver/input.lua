@@ -2,12 +2,11 @@
 -- everything else, which is someone typing. Never calls Rex.
 
 ---@class ScreensaverInputEvent
----@field type "size"|"mouse"|"key"
+---@field type "size"|"key"|"click"|"scroll"|"move" All but `size` are kinds the `wake` option names.
 ---@field rows? integer For `size`.
 ---@field columns? integer For `size`.
----@field x? integer For `mouse`: the column, from 1.
----@field y? integer For `mouse`: the row, from 1.
----@field moved? boolean For `mouse`: true when the pointer moved, false for a button or the wheel.
+---@field x? integer For the mouse: the column, from 1.
+---@field y? integer For the mouse: the row, from 1.
 
 ---@class ScreensaverInput
 ---@field buffer string Bytes that may be the start of a report.
@@ -23,6 +22,17 @@ end
 local SIZE = "^\27%[8;(%d+);(%d+)t"
 local MOUSE = "^\27%[<(%d+);(%d+);(%d+)[Mm]"
 local PARTIAL = { "^\27$", "^\27%[$", "^\27%[8[%d;]*$", "^\27%[<[%d;]*$" }
+
+---What a mouse report is about. Bit 5 of the button marks a report sent because the pointer
+---moved, and bit 6 the wheel.
+---@param button integer
+---@return "move"|"scroll"|"click"
+local function mouse_kind(button)
+  if math.floor(button / 32) % 2 == 1 then
+    return "move"
+  end
+  return math.floor(button / 64) % 2 == 1 and "scroll" or "click"
+end
 
 ---@param text string
 ---@return boolean
@@ -48,9 +58,7 @@ function Input:feed(chunk)
       events[#events + 1] = { type = "size", rows = tonumber(rows), columns = tonumber(columns) }
       buffer = buffer:sub(size_end + 1)
     elseif mouse_end then
-      -- Bit 5 of the button marks a report sent because the pointer moved.
-      local moved = math.floor(tonumber(button) / 32) % 2 == 1
-      events[#events + 1] = { type = "mouse", x = tonumber(x), y = tonumber(y), moved = moved }
+      events[#events + 1] = { type = mouse_kind(tonumber(button) or 0), x = tonumber(x), y = tonumber(y) }
       buffer = buffer:sub(mouse_end + 1)
     elseif is_partial(buffer) then
       break

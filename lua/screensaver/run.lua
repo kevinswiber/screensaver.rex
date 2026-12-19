@@ -2,10 +2,10 @@
 -- floating pane, and it runs by hand in any Rex terminal, to try a saver:
 --
 --   rex do lua/screensaver/run.lua saver=dvd
---   rex do lua/screensaver/run.lua saver=/path/to/mine.lua
+--   rex do lua/screensaver/run.lua saver=/path/to/mine.lua wake=key
 --
 -- The saver draws on a screen (screen.lua). This file owns the terminal around it: the
--- alternate screen, the size, the frame clock, and waking on a key, a click, or a moved pointer.
+-- alternate screen, the size, the frame clock, and waking on the input that the wake option names.
 
 local here = debug.getinfo(1, "S").source:gsub("^@", "")
 local lua_dir = here:match("^(.*)/screensaver/[^/]+$") or "."
@@ -76,6 +76,12 @@ else
   failed = "No saver was given. Pass saver=NAME or saver=/path/to/saver.lua"
 end
 saver = saver or { frame = function() end }
+
+-- The kinds of input that close the saver.
+local wakes = {}
+for _, kind in ipairs(Options.resolve({ wake = args.wake }).wake) do
+  wakes[kind] = true
+end
 
 local fps = type(saver.fps) == "number" and math.max(1, math.min(60, saver.fps)) or DEFAULT_FPS
 local grace_frames = math.ceil(GRACE_SECONDS * fps)
@@ -152,11 +158,14 @@ local function handle(events)
         screen:resize(event.columns, event.rows)
       end
     elseif frames >= grace_frames then
-      if event.type == "key" or not event.moved then
-        return stop()
-      end
-      pointer = pointer or { x = event.x, y = event.y }
-      if math.abs(event.x - pointer.x) >= WAKE_COLUMNS or math.abs(event.y - pointer.y) >= WAKE_ROWS then
+      if event.type == "move" then
+        pointer = pointer or { x = event.x, y = event.y }
+        local far = math.abs(event.x - pointer.x) >= WAKE_COLUMNS or math.abs(event.y - pointer.y) >= WAKE_ROWS
+        if far and wakes.move then
+          return stop()
+        end
+      elseif wakes[event.type] or (failed and event.type == "key") then
+        -- A saver that failed says to press a key, so a key closes it whatever the option says.
         return stop()
       end
     end

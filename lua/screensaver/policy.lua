@@ -5,6 +5,9 @@ local M = {}
 
 -- Input this soon before a saver appeared is the hand that started it, not a wake.
 M.WAKE_MARGIN = 2
+-- How much later than the last look input can seem to have come, from clocks that only count
+-- whole seconds and commands that take a moment to answer.
+M.LOOK_MARGIN = 2
 -- How often to look while a saver shows, and the longest to wait while none does.
 M.SHOWING_DELAY = 1
 M.MAX_DELAY = 30
@@ -14,6 +17,7 @@ M.MAX_DELAY = 30
 ---@field armed boolean False from an idle start until the person is active again.
 ---@field showing table<string, number> When each saver block appeared, by block ID.
 ---@field count integer How many savers are showing.
+---@field looked? number When `waking` last answered.
 
 ---@param threshold number
 ---@return ScreensaverPolicy
@@ -47,20 +51,40 @@ function M.closed(state, block_id, reason)
   return reason == "exit" and state.count > 0
 end
 
+---Whether there has been input since a saver appeared.
+---@param state ScreensaverPolicy
+---@param idle number
+---@param now number
+---@return boolean
+local function touched(state, idle, now)
+  for _, shown_at in pairs(state.showing) do
+    if idle < now - shown_at - M.WAKE_MARGIN then
+      return true
+    end
+  end
+  return false
+end
+
 ---Look at the idle time, and say what to do.
 ---@param state ScreensaverPolicy
 ---@param idle? number Seconds since the person's last input, or nil when nothing can tell.
 ---@param now number
+---@param waking? fun(): number? For when only some input wakes a saver: the idle time that
+---  counts only that input, or nil when nothing can tell. Asked only after new input, so that
+---  it costs nothing while the person is away.
 ---@return "show"|"wake"|nil action
 ---@return number delay Seconds until the next look.
-function M.tick(state, idle, now)
+function M.tick(state, idle, now, waking)
   if state.count > 0 then
-    if idle then
-      for _, shown_at in pairs(state.showing) do
-        if idle < now - shown_at - M.WAKE_MARGIN then
-          return "wake", M.SHOWING_DELAY
-        end
+    if idle and waking and touched(state, idle, now) then
+      local new = not state.looked or idle <= now - state.looked + M.LOOK_MARGIN
+      idle = new and waking() or nil
+      if idle then
+        state.looked = now
       end
+    end
+    if idle and touched(state, idle, now) then
+      return "wake", M.SHOWING_DELAY
     end
     return nil, M.SHOWING_DELAY
   end

@@ -2,7 +2,13 @@
 
 A screensaver for [Rex](https://www.superlogical.com/rex/docs). When you stop typing and moving the pointer, a floating pane opens over the window of each session you have open, and a saver plays in it until you are back.
 
-It ships with one saver: a bouncing DVD logo on black, where every glyph is its own pixel of a rainbow that drifts across the logo, jumps to a new color at each wall, and sparkles on a corner hit. Savers are plain Lua files, so you can add your own, and any terminal program can be a saver too.
+It ships with three savers, all on black:
+
+- `dvd`: a bouncing DVD logo, where every glyph is its own pixel of a rainbow that drifts across the logo, jumps to a new color at each wall, and sparkles on a corner hit.
+- `pipes`: pipes that grow and turn until they fill the screen, then start over.
+- `starfield`: a flight through stars that brighten and speed up as they pass.
+
+Savers are plain Lua files, so you can add your own, and any terminal program can be a saver too.
 
 It works across Rex, whatever is running in your panes: a shell, an editor, a coding agent.
 
@@ -53,7 +59,7 @@ Then reload your Rex config (`rex config reload`).
 ## How it works
 
 - **Starting.** After `idle_minutes` without a key, a click, or a pointer move, a saver starts in the active window of every session a Rex app on this machine has open.
-- **Waking.** Any key, a click, or a moved pointer closes it, and the focus goes back to the pane you were in. The key that wakes the saver goes to the saver, not to your shell. One saver waking closes the rest.
+- **Waking.** Any key, a click, the wheel, or a moved pointer closes it, and the focus goes back to the pane you were in. The [`wake`](#what-wakes-a-saver) option narrows that down. The key that wakes the saver goes to the saver, not to your shell. One saver waking closes the rest.
 - **Once per absence.** A saver that you close, or that fails, doesn't come back until you have been active and gone idle again.
 
 Rex's configuration file gets no events and no timers, so a small watcher runs beside the server: `rex do lua/screensaver/watch.lua --all`. `setup()` starts it each time the config loads, and each load replaces the watcher before it, which is how a changed option takes effect. It stops when the server does. Its log is `~/.local/state/rex/screensaver/watcher.log`.
@@ -70,7 +76,7 @@ Rex's configuration file gets no events and no timers, so a small watcher runs b
 
 ```sh
 rex do screensaver_start
-rex do screensaver_start name=dvd
+rex do screensaver_start name=pipes
 rex do screensaver_list --json
 ```
 
@@ -80,6 +86,7 @@ rex do screensaver_list --json
 | --- | --- | --- |
 | `idle_minutes` | `5` | Minutes of idleness before a saver starts. `0` never starts one. |
 | `saver` | `"dvd"` | The saver to start: a name, `"random"`, or a list of names to pick from at random. |
+| `wake` | `{ "key", "click", "scroll", "move" }` | What closes a saver. See [What wakes a saver](#what-wakes-a-saver). |
 | `bounds` | `{ 0, 0, 1, 1 }` | Where the floating pane sits, as `{ x, y, width, height }` fractions of the window. |
 | `savers` | `{}` | More savers by name. See [Adding a saver](#adding-a-saver). |
 | `dir` | `~/.config/rex/screensavers` | A directory whose `*.lua` files are savers. `false` for none. |
@@ -93,6 +100,28 @@ rex do screensaver_list --json
 | `state_dir` | `~/.local/state/rex/screensaver` | Where the watcher keeps its token and log. |
 
 An option that doesn't exist, or has the wrong shape, stops the config load with a message that names it.
+
+### What wakes a saver
+
+`wake` takes one kind of input, or a list of them:
+
+| Kind | Input |
+| --- | --- |
+| `"key"` | Any key |
+| `"click"` | Any mouse button |
+| `"scroll"` | The wheel, or a scroll on a trackpad |
+| `"move"` | The pointer moving |
+
+To keep a saver up when the mouse is bumped:
+
+```lua
+opts = { wake = { "key", "click" } }
+```
+
+- On macOS, this covers input anywhere on the Mac, whichever app has the focus.
+- With `idle_command`, which gives one number for all input, a list without all four kinds only covers input in the saver's own pane.
+- `wake` doesn't change what keeps a saver from starting: moving the pointer still counts as being there.
+- A program run as a saver also closes on its own quit keys, whatever `wake` says.
 
 ## Adding a saver
 
@@ -147,7 +176,7 @@ Only the cells that changed are written to the terminal, so a saver can redraw e
 
 A saver with a `background` should give its text a color too. Text without one is in the terminal's own text color, which may not show on it.
 
-`require("screensaver.kit")` has helpers for a saver: `Kit.hsl(hue, saturation, lightness)` makes a color, `Kit.bounce(position, direction, max, speed)` moves one axis of something that bounces, and `Kit.glyphs(text)` splits text into characters. [`savers/dvd.lua`](lua/screensaver/savers/dvd.lua) uses all three.
+`require("screensaver.kit")` has helpers for a saver: `Kit.hsl(hue, saturation, lightness)` makes a color, `Kit.bounce(position, direction, max, speed)` moves one axis of something that bounces, and `Kit.glyphs(text)` splits text into characters. [`savers/dvd.lua`](lua/screensaver/savers/dvd.lua) uses all three, and [`savers/pipes.lua`](lua/screensaver/savers/pipes.lua) is a `retained` one.
 
 A saver that raises an error shows the error in its pane until you press a key.
 
@@ -157,10 +186,9 @@ Name a program in the `savers` option. It runs in the floating pane through your
 
 ```lua
 opts = {
-  saver = { "dvd", "pipes" },
+  saver = { "starfield", "bonsai" },
   savers = {
-    pipes = { command = { "pipes.sh" } },
-    matrix = { command = { "cmatrix", "-s" } },
+    bonsai = { command = { "cbonsai", "--screensaver" } },
     mine = "~/src/savers/mine.lua",
     dvd = false,
   },
@@ -169,13 +197,58 @@ opts = {
 
 A string is the path of a Lua saver, and `false` hides a saver. The watcher closes a command saver when you are active again. Between that and whatever key the program itself quits on, it wakes like any other, as long as idle time can be measured.
 
+These all make good savers, and are in Homebrew:
+
+| Program | What it draws | `command` | Quits on |
+| --- | --- | --- | --- |
+| [`asciiquarium`](https://robobunny.com/projects/asciiquarium/html/) | A fish tank | `{ "asciiquarium" }` | `q` |
+| [`astroterm`](https://github.com/da-luce/astroterm) | The night sky, with constellations | `{ "astroterm", "--color", "--constellations", "--unicode", "--speed", "1000", "--quit-on-any" }` | Any key |
+| [`cbonsai`](https://gitlab.com/jallbrit/cbonsai) | Bonsai trees growing | `{ "cbonsai", "--screensaver" }` | Any key |
+| [`cmatrix`](https://github.com/abishekvashok/cmatrix) | Falling green characters | `{ "cmatrix", "-s" }` | Any key |
+| [`lavat`](https://github.com/AngelJumbo/lavat) | A lava lamp | `{ "lavat", "-c", "red" }` | `q` or Escape |
+
+For `astroterm`, add `"--city"` and a city's name for the sky above it.
+
+### Omarchy's screensaver
+
+[Omarchy](https://omarchy.org)'s screensaver animates text with [`ttfx`](https://github.com/omacom/ttfx), which has dozens of effects. `ttfx` plays one effect and exits, so [`examples/ttfx`](examples/ttfx) has a script that plays them one after another, in random order, until you press a key.
+
+1. Install `ttfx`, which needs a [Rust toolchain](https://rustup.rs):
+
+   ```sh
+   cargo install --git https://github.com/omacom/ttfx --tag v0.5.1 --locked
+   ```
+
+2. Copy `ttfx.sh` and `ttfx.txt` from [`examples/ttfx`](examples/ttfx) to `~/.config/rex/screensavers/`.
+3. Add the saver to your options:
+
+   ```lua
+   opts = {
+     saver = { "dvd", "ttfx" },
+     savers = {
+       ttfx = {
+         title = "Omarchy (ttfx)",
+         command = { "/bin/sh", os.getenv("HOME") .. "/.config/rex/screensavers/ttfx.sh" },
+       },
+     },
+   }
+   ```
+
+4. Reload your Rex config, and try it with `rex do screensaver_start name=ttfx`.
+
+`ttfx.txt` is the text it animates, so put your own words or ASCII art there. To play only some effects, name them in `TTFX_EFFECTS`:
+
+```lua
+command = { "/usr/bin/env", "TTFX_EFFECTS=matrix beams", "/bin/sh", os.getenv("HOME") .. "/.config/rex/screensavers/ttfx.sh" },
+```
+
 ## Idle detection
 
 Rex has no idle signal of its own yet, so each platform answers through a provider in [`idle.lua`](lua/screensaver/idle.lua):
 
 | Provider | Platform | How |
 | --- | --- | --- |
-| `mac` | macOS | The HID system's idle time, from `ioreg`. The same clock the system screen saver uses. |
+| `mac` | macOS | The HID system's idle time, from `ioreg`. The same clock the system screen saver uses. When `wake` leaves something out, `osascript` says how long ago each kind of input was. |
 | `command` | any | The `idle_command` option. |
 
 With `idle = "auto"`, `idle_command` is used if set, then `mac`. On a machine where neither applies, the watcher still runs, and savers start from the actions and wake on a key.
@@ -191,7 +264,7 @@ To add a platform for good, add a provider to `idle.lua`. The start and wake rul
 ## Limits
 
 - Sessions on other hosts aren't covered yet. The watcher and the actions work with the sessions on this machine's server, and **Start Screensaver** says so on a remote session.
-- On macOS any pointer movement wakes the saver, since it resets the system's idle clock.
+- On macOS any pointer movement wakes the saver, however small, unless [`wake`](#what-wakes-a-saver) leaves `"move"` out.
 - A saver is a terminal, so it draws in cells: block characters and 24-bit color, no images.
 
 ## Development
@@ -202,7 +275,7 @@ tests/integration.sh      # only the integration test
 stylua . && luacheck . && lua-language-server --check . --checklevel=Warning
 ```
 
-- `tests/logic_spec.lua` tests the code that never calls Rex: the screen, input, the idle policy and providers, options, the saver registry, and the DVD saver.
+- `tests/logic_spec.lua` tests the code that never calls Rex: the screen, input, the idle policy and providers, options, the saver registry, and the savers that ship.
 - `tests/setup_spec.lua` tests `setup()` and the actions against a stand-in for Rex's Lua API.
 - `tests/integration.sh` starts a scratch Rex server with a made-up idle clock, and checks that savers start, draw, wake, and stay away. It never talks to your own Rex server.
 
@@ -228,6 +301,7 @@ rex do lua/screensaver/run.lua saver=dvd
 | `lua/screensaver/screen.lua`, `input.lua`, `kit.lua` | What a saver draws on, what the terminal sends back, and helpers |
 | `lua/screensaver/registry.lua`, `options.lua` | Which savers there are, and the options |
 | `lua/screensaver/savers/` | The savers that ship |
+| `examples/ttfx/` | The script and text for [Omarchy's screensaver](#omarchys-screensaver) |
 | `meta/` | lua-language-server stubs for Rex's Lua API. Never loaded at runtime. |
 
 ## License

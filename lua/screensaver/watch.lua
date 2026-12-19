@@ -98,6 +98,21 @@ local function show()
   say("idle: started " .. saver.name .. " in " .. shown .. " session(s)")
 end
 
+-- Only asked for when some input should leave the savers up.
+local waking
+if provider and not Options.wakes_on_all(options.wake) then
+  function waking()
+    if not provider.since then
+      return nil
+    end
+    local idle, err = provider.since(options.wake)
+    if not idle then
+      say("can't tell what kind of input it was: " .. tostring(err))
+    end
+    return idle
+  end
+end
+
 local timer
 local look
 
@@ -117,7 +132,7 @@ local function act()
       say("can't read the idle time: " .. tostring(err))
     end
   end
-  local action, delay = Policy.tick(state, idle, os.time())
+  local action, delay = Policy.tick(state, idle, os.time(), waking)
   if action == "show" then
     show()
   elseif action == "wake" then
