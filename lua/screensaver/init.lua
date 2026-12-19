@@ -1,0 +1,201 @@
+-- screensaver.rex: a screensaver for Rex. When you stop typing and moving the pointer, a
+-- floating pane opens over each session you have open and a saver plays in it until you are
+-- back. See README.md.
+--
+--   require("screensaver").setup({ idle_minutes = 5, saver = "dvd" })
+
+local Options = require("screensaver.options")
+local Pane = require("screensaver.pane")
+local Registry = require("screensaver.registry")
+
+local M = {}
+
+M.options = Options.resolve()
+-- What became of starting the watcher, for the status action.
+M.watcher = { started = false }
+
+local here = debug.getinfo(1, "S").source:gsub("^@", "")
+local watch_script = here:gsub("[^/]+$", "") .. "watch.lua"
+
+-- Starts the watcher. The config may not wait on a command, so everything slow happens in
+-- this shell, after `setup()` has returned: making the state directory, finding the rex CLI,
+-- and writing the token that retires the watcher before this one.
+--
+-- The server that loaded the config is this shell's parent, and the CLI is the same program,
+-- so the watcher runs the server's own version of rex.
+local LAUNCH = [[
+state=$1 token=$2 script=$3 args=$4 cli=$5
+umask 077
+mkdir -p "$state" || exit 1
+if [ -z "$cli" ]; then
+  cli=$(readlink "/proc/$PPID/exe" 2>/dev/null) || cli=$(ps -o comm= -p "$PPID" 2>/dev/null)
+  case "$cli" in
+    */rex) [ -x "$cli" ] || cli= ;;
+    *) cli= ;;
+  esac
+fi
+[ -n "$cli" ] || cli=$(command -v rex 2>/dev/null)
+for candidate in \
+  "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex" \
+  "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"; do
+  [ -n "$cli" ] || { [ -x "$candidate" ] && cli=$candidate; }
+done
+log=$state/watcher.log
+# Appended to, so that a watcher on its way out can still write its last line. Kept small.
+[ "$(wc -c < "$log" 2>/dev/null || echo 0)" -lt 262144 ] || : > "$log"
+if [ -z "$cli" ]; then
+  echo "screensaver: can't find the rex CLI; set the rex_cli option" >> "$log"
+  exit 1
+fi
+printf %s "$token" > "$state/watcher.token" || exit 1
+exec "$cli" --autostart=false do "$script" --all --args "$args" >> "$log" 2>&1
+]]
+
+---@param message string
+local function fail(message)
+  error(message, 0)
+end
+
+local function start_watcher()
+  local state = M.options.state_dir
+  local token = string.format("%d-%d-%d", os.time(), math.floor(os.clock() * 1e6), math.random(999999999))
+  local args, err = rex.json.encode({ token = token, token_file = state .. "/watcher.token", options = M.options })
+  local handle
+  if args then
+    handle, err = rex.exec.start(
+      { "/bin/sh", "-c", LAUNCH, "screensaver", state, token, watch_script, args, M.options.rex_cli or "" },
+      { detach = true, stdout = false, stderr = false }
+    )
+  end
+  M.watcher = { started = handle ~= nil, error = err, log = state .. "/watcher.log" }
+end
+
+---Start a saver over the session's active window.
+---@param ctx RexContext
+---@param name? string The saver, or the one the `saver` option picks.
+---@return { saver: string, block_id: string, already?: boolean }
+local function start(ctx, name)
+  if ctx.server then
+    fail("That session is on " .. ctx.server .. ". screensaver.rex only covers sessions on this machine for now.")
+  end
+  if not ctx.session_id then
+    fail("The screensaver needs a session to show in")
+  end
+  name = name or Registry.choose(M.options, rex.exec, math.random)
+  local saver, err = Registry.find(M.options, name or "")
+  if not saver then
+    fail(tostring(err))
+  end
+  ---@cast saver ScreensaverSaver
+  local pane
+  pane, err = Pane.show(ctx.session_id, saver, M.options)
+  if not pane then
+    fail("Could not start the screensaver: " .. tostring(err))
+  end
+  ---@cast pane -nil
+  return { saver = saver.name, block_id = pane.block_id, already = pane.already }
+end
+
+---Every saver, with where it comes from.
+---@return ScreensaverSaver[]
+function M.list()
+  local savers = {}
+  for _, name in ipairs(Registry.names(M.options, rex.exec)) do
+    local saver = Registry.find(M.options, name)
+    if saver then
+      savers[#savers + 1] = saver
+    end
+  end
+  return savers
+end
+
+---@param ctx RexContext
+local function choose(ctx)
+  local items = {}
+  for _, saver in ipairs(M.list()) do
+    local detail = saver.command and table.concat(saver.command, " ") or saver.path
+    items[#items + 1] = { id = saver.name, title = saver.title, subtitle = detail, detail = saver.source }
+  end
+  local choice, reason, detail = rex.ui.pick({ title = "Screensaver", placeholder = "Choose a saver", items = items })
+  if type(choice) == "string" then
+    return start(ctx, choice)
+  end
+  if reason == "cancelled" or reason == "timeout" then
+    return nil
+  end
+  if reason == "no_client" then
+    fail("No Rex app is connected to show the list of savers; run screensaver_start name=NAME")
+  end
+  fail("Could not show the list of savers: " .. tostring(detail or reason or "no answer"))
+end
+
+---@param opts? table
+function M.setup(opts)
+  M.options = Options.resolve(opts)
+
+  rex.action({
+    name = "screensaver_start",
+    title = "Start Screensaver",
+    description = "Open a saver in a floating pane over this window. Any key closes it.",
+    category = "Screensaver",
+    keywords = "screen saver idle lock dvd float",
+    args = { name = "string?" },
+    run = function(ctx, args)
+      return start(ctx, args.name)
+    end,
+  })
+  rex.action({
+    name = "screensaver_choose",
+    title = "Choose Screensaver…",
+    description = "Pick a saver from the list and start it",
+    category = "Screensaver",
+    keywords = "screen saver preview pick list",
+    run = choose,
+  })
+  rex.action({
+    name = "screensaver_stop",
+    title = "Stop Screensaver",
+    description = "Close every saver that is showing, in every session",
+    category = "Screensaver",
+    keywords = "screen saver close wake",
+    run = function()
+      return { closed = Pane.close_all() }
+    end,
+  })
+  rex.action({
+    name = "screensaver_list",
+    title = "List Screensavers",
+    description = "Return every saver and where it comes from, for scripts",
+    category = "Screensaver",
+    run = function()
+      return { savers = M.list() }
+    end,
+  })
+  rex.action({
+    name = "screensaver_status",
+    title = "Screensaver Status",
+    description = "Return the options in use, whether the watcher started, and the savers showing",
+    category = "Screensaver",
+    run = function()
+      return { options = M.options, watcher = M.watcher, showing = Pane.showing() }
+    end,
+  })
+
+  if M.options.key then
+    rex.bind(M.options.key, "screensaver_start")
+  end
+
+  M.watcher = { started = false }
+  -- Only a server loading its config runs the watcher. A script that loads the config, as
+  -- `rex do init.lua --action NAME` does, has rex.sleep, and leaves the running watcher alone.
+  if rex.sleep == nil then
+    if M.options.watch then
+      start_watcher()
+    else
+      -- Retire a watcher that an earlier load started.
+      os.remove(M.options.state_dir .. "/watcher.token")
+    end
+  end
+end
+
+return M

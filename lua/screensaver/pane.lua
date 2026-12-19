@@ -1,0 +1,167 @@
+-- The floating pane a saver runs in: opening it over a session's active window, finding the
+-- ones that are open, and closing them. Every function here calls the server, so none may run
+-- while the config loads.
+local M = {}
+
+-- A saver's pane is known by its label, so that the watcher, the actions, and a restarted
+-- watcher all agree on which panes are savers without keeping a list anywhere.
+M.LABEL = "Screensaver"
+M.FLAVOR = "com.superlogical.terminal.shell"
+-- The error `show` gives for a session with nothing to cover.
+M.NO_WINDOW = "The session has no window"
+
+local here = debug.getinfo(1, "S").source:gsub("^@", "")
+M.run_script = here:gsub("[^/]+$", "") .. "run.lua"
+
+-- A Lua saver runs under `rex do`. Rex gives every terminal its own directory in REX_BIN_DIR,
+-- so the pane finds the same rex that serves it.
+local RUN = 'exec "${REX_BIN_DIR:+$REX_BIN_DIR/}rex" --autostart=false do "$0" --args "$1"'
+
+---The terminal options that run a saver.
+---@param saver ScreensaverSaver
+---@return table
+function M.block_options(saver)
+  if saver.command then
+    -- Through the login shell, so that the program is found on the person's PATH.
+    return { command = saver.command }
+  end
+  local args, err = rex.json.encode({ saver = saver.path, name = saver.name })
+  if not args then
+    error(err, 0)
+  end
+  return { shell = "none", login = false, command = { "/bin/sh", "-c", RUN, M.run_script, args } }
+end
+
+---The saver panes in a session's view.
+---@param view table As `session.view` returns it.
+---@return { block_id: string, layer_id?: string, window_id: string }[]
+function M.find(view)
+  local found = {}
+  for _, window in ipairs(view.windows or {}) do
+    for _, layer in ipairs(window.layers or {}) do
+      if layer.kind ~= "tiled" then
+        for _, block in ipairs(layer.blocks or {}) do
+          if block.label == M.LABEL then
+            found[#found + 1] = { block_id = block.block_id, layer_id = layer.layer_id, window_id = window.window_id }
+          end
+        end
+      end
+    end
+  end
+  return found
+end
+
+---Open a saver over a session's active window. A window that already shows one keeps it.
+---@param session_id string
+---@param saver ScreensaverSaver
+---@param options ScreensaverOptions
+---@return { block_id: string, layer_id?: string, already?: boolean }? pane
+---@return string? error
+function M.show(session_id, saver, options)
+  local view, err = rex.call("session.view", { session_id = session_id })
+  if not view then
+    return nil, err
+  end
+  local window_id = view.active_window_id
+  if not window_id then
+    return nil, M.NO_WINDOW
+  end
+  for _, shown in ipairs(M.find(view)) do
+    if shown.window_id == window_id then
+      return { block_id = shown.block_id, layer_id = shown.layer_id, already = true }
+    end
+  end
+  local result
+  result, err = rex.call("session.new_layer", {
+    session_id = session_id,
+    window_id = window_id,
+    bounds = options.bounds,
+    -- Focused, so that the key that wakes the saver goes to it and not to the pane below.
+    focus = true,
+    layout = rex.layout.block({ flavor = M.FLAVOR, label = M.LABEL, options = M.block_options(saver) }),
+  })
+  if not result then
+    return nil, err
+  end
+  return { block_id = result.block_ids and result.block_ids[1], layer_id = result.layer_id }
+end
+
+---Close one saver pane. Its floating layer goes with it.
+---@param session_id string
+---@param block_id string
+---@return boolean ok
+---@return string? error
+function M.close(session_id, block_id)
+  local result, err = rex.call("block.close", { session_id = session_id, block_id = block_id })
+  return result ~= nil, err
+end
+
+---@return string[] session_ids
+---@return string? error
+local function all_sessions()
+  local result, err = rex.call("session.list")
+  if not result then
+    return {}, err
+  end
+  local ids = {}
+  for _, session in ipairs(result.sessions or {}) do
+    ids[#ids + 1] = session.session_id
+  end
+  return ids
+end
+
+---Every saver pane on the server, by session.
+---@return { session_id: string, block_id: string }[]
+function M.showing()
+  local found = {}
+  for _, session_id in ipairs(all_sessions()) do
+    local view = rex.call("session.view", { session_id = session_id })
+    for _, pane in ipairs(view and M.find(view) or {}) do
+      found[#found + 1] = { session_id = session_id, block_id = pane.block_id }
+    end
+  end
+  return found
+end
+
+---Close every saver pane on the server.
+---@return integer closed
+function M.close_all()
+  local closed = 0
+  for _, pane in ipairs(M.showing()) do
+    if M.close(pane.session_id, pane.block_id) then
+      closed = closed + 1
+    end
+  end
+  return closed
+end
+
+---The sessions that get a saver when the person goes idle.
+---@param options ScreensaverOptions
+---@param platform? string Only count Rex apps on this platform, the one idle time was measured on.
+---@return string[] session_ids
+---@return string? error
+function M.sessions(options, platform)
+  if options.sessions == "all" then
+    return all_sessions()
+  end
+  local result, err = rex.call("client.list", { kinds = { "app" } })
+  if not result then
+    return {}, err
+  end
+  local ids, seen = {}, {}
+  for _, client in ipairs(result.clients or {}) do
+    local there = client.connection_state ~= "lost"
+    local matches = not platform or (client.info and client.info.platform == platform)
+    if there and matches then
+      for _, session_id in ipairs(client.session_ids or {}) do
+        if not seen[session_id] then
+          seen[session_id] = true
+          ids[#ids + 1] = session_id
+        end
+      end
+    end
+  end
+  return ids
+end
+
+return M

@@ -1,0 +1,235 @@
+# screensaver.rex
+
+A screensaver for [Rex](https://www.superlogical.com/rex/docs). When you stop typing and moving the pointer, a floating pane opens over the window of each session you have open, and a saver plays in it until you are back.
+
+It ships with one saver: a bouncing DVD logo on black, where every glyph is its own pixel of a rainbow that drifts across the logo, jumps to a new color at each wall, and sparkles on a corner hit. Savers are plain Lua files, so you can add your own, and any terminal program can be a saver too.
+
+It works across Rex, whatever is running in your panes: a shell, an editor, a coding agent.
+
+## Requirements
+
+- [Rex](https://www.superlogical.com/rex/docs) with floating panes (`session.new_layer`)
+- macOS for starting on idle. Elsewhere, set [`idle_command`](#idle-detection), or start savers from the actions.
+- `/bin/sh` and `stty` where the Rex server runs, so macOS or Linux
+- [clutch.rex](https://github.com/kevinswiber/clutch.rex), or a `require` in your own `init.lua`
+
+Tested with the Rex server and CLI 1.1.0-snapshot.3518 on macOS, on 2026-12-19.
+
+## Installation
+
+Install it on the machine you sit at. That is where Rex's Lua runs and where idle time is measured.
+
+### With clutch.rex
+
+1. Set up [clutch.rex](https://github.com/kevinswiber/clutch.rex#installation) if you haven't.
+2. Add a plugin spec in `~/.config/rex/plugins/screensaver.lua`:
+
+   ```lua
+   return {
+     {
+       "kevinswiber/screensaver.rex",
+       opts = {
+         idle_minutes = 5,
+       },
+     },
+   }
+   ```
+
+3. Reload your Rex config (`rex config reload`) and run **Plugins: Sync** from the command palette, or `rex do clutch_sync reload=true`.
+
+### Without a plugin manager
+
+Clone the repository and call `setup()` from `~/.config/rex/init.lua`:
+
+```lua
+local dir = os.getenv("HOME") .. "/src/screensaver.rex"
+package.path = dir .. "/lua/?.lua;" .. dir .. "/lua/?/init.lua;" .. package.path
+
+require("screensaver").setup({ idle_minutes = 5 })
+```
+
+Then reload your Rex config (`rex config reload`).
+
+## How it works
+
+- **Starting.** After `idle_minutes` without a key, a click, or a pointer move, a saver starts in the active window of every session a Rex app on this machine has open.
+- **Waking.** Any key, a click, or a moved pointer closes it, and the focus goes back to the pane you were in. The key that wakes the saver goes to the saver, not to your shell. One saver waking closes the rest.
+- **Once per absence.** A saver that you close, or that fails, doesn't come back until you have been active and gone idle again.
+
+Rex's configuration file gets no events and no timers, so a small watcher runs beside the server: `rex do lua/screensaver/watch.lua --all`. `setup()` starts it each time the config loads, and each load replaces the watcher before it, which is how a changed option takes effect. It stops when the server does. Its log is `~/.local/state/rex/screensaver/watcher.log`.
+
+## Actions
+
+| Action | Palette title | What it does |
+| --- | --- | --- |
+| `screensaver_start` | **Start Screensaver** | Starts a saver over the focused window. Takes an optional `name`. |
+| `screensaver_choose` | **Choose Screensaver…** | Lists the savers and starts the one you pick. |
+| `screensaver_stop` | **Stop Screensaver** | Closes every saver, in every session. |
+| `screensaver_list` | **List Screensavers** | Returns every saver and where it comes from. |
+| `screensaver_status` | **Screensaver Status** | Returns the options in use, whether the watcher started, and the savers showing. |
+
+```sh
+rex do screensaver_start
+rex do screensaver_start name=dvd
+rex do screensaver_list --json
+```
+
+## Options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `idle_minutes` | `5` | Minutes of idleness before a saver starts. `0` never starts one. |
+| `saver` | `"dvd"` | The saver to start: a name, `"random"`, or a list of names to pick from at random. |
+| `bounds` | `{ 0, 0, 1, 1 }` | Where the floating pane sits, as `{ x, y, width, height }` fractions of the window. |
+| `savers` | `{}` | More savers by name. See [Adding a saver](#adding-a-saver). |
+| `dir` | `~/.config/rex/screensavers` | A directory whose `*.lua` files are savers. `false` for none. |
+| `sessions` | `"attached"` | Which sessions get a saver on idle: `"attached"` for the ones a Rex app has open, or `"all"`. |
+| `key` | `false` | A key that starts the saver, such as `"ctrl+cmd+l"`. |
+| `idle` | `"auto"` | What measures idle time: `"auto"`, `"mac"`, `"command"`, or `"none"`. |
+| `idle_command` | `false` | A program and its arguments that prints the idle time in seconds. |
+| `idle_platform` | `false` | The platform of the Rex apps that `idle_command` measures, such as `"macos"`. `false` for any. |
+| `watch` | `true` | Whether to run the watcher. Without it, savers only start from the actions. |
+| `rex_cli` | `false` | The path of the `rex` CLI, when the watcher can't find it. |
+| `state_dir` | `~/.local/state/rex/screensaver` | Where the watcher keeps its token and log. |
+
+An option that doesn't exist, or has the wrong shape, stops the config load with a message that names it.
+
+## Adding a saver
+
+### A Lua saver
+
+Put a file in `~/.config/rex/screensavers/`. Its name is the saver's name. It returns a table with a `frame` function that draws one frame:
+
+```lua
+-- ~/.config/rex/screensavers/pulse.lua
+local Kit = require("screensaver.kit")
+
+return {
+  fps = 10,
+  frame = function(screen)
+    local text = "rex"
+    local x = math.floor((screen.columns - #text) / 2) + 1
+    local y = math.floor(screen.rows / 2) + 1
+    screen:put(x, y, text, Kit.hsl(screen.tick * 12))
+  end,
+}
+```
+
+Try it without waiting for idle:
+
+```sh
+rex do screensaver_start name=pulse
+```
+
+The table can have:
+
+| Field | Description |
+| --- | --- |
+| `frame(screen, state)` | Required. Draws one frame. |
+| `start(screen)` | Called once, before the first frame. What it returns is the `state` that `frame` gets. |
+| `fps` | Frames a second, from 1 to 60. Defaults to 15. |
+| `retained` | `true` keeps what was drawn from frame to frame. By default each frame starts from an empty screen. |
+| `background` | The color behind the saver, such as `0x000000`. Left out, the saver sits on the terminal's own background. |
+
+`screen` is the terminal as a grid of cells:
+
+| Field | Description |
+| --- | --- |
+| `screen.columns`, `screen.rows` | The size in cells. It changes when the window does. |
+| `screen.tick` | The frame being drawn, from 1. |
+| `screen.seconds` | Time since the saver started. |
+| `screen.resized` | `true` on the first frame and on the first frame after the size changes. |
+| `screen.background` | The color behind every cell. It starts as the saver's `background`, and a saver can change it. `nil` is the terminal's own. |
+| `screen:put(x, y, text, color)` | Draws text from column `x`, row `y`, both from 1. A space erases its cell. `color` is optional. |
+| `screen:clear()` | Erases every cell. For `retained` savers. |
+
+Only the cells that changed are written to the terminal, so a saver can redraw everything each frame.
+
+A saver with a `background` should give its text a color too. Text without one is in the terminal's own text color, which may not show on it.
+
+`require("screensaver.kit")` has helpers for a saver: `Kit.hsl(hue, saturation, lightness)` makes a color, `Kit.bounce(position, direction, max, speed)` moves one axis of something that bounces, and `Kit.glyphs(text)` splits text into characters. [`savers/dvd.lua`](lua/screensaver/savers/dvd.lua) uses all three.
+
+A saver that raises an error shows the error in its pane until you press a key.
+
+### Any terminal program
+
+Name a program in the `savers` option. It runs in the floating pane through your login shell:
+
+```lua
+opts = {
+  saver = { "dvd", "pipes" },
+  savers = {
+    pipes = { command = { "pipes.sh" } },
+    matrix = { command = { "cmatrix", "-s" } },
+    mine = "~/src/savers/mine.lua",
+    dvd = false,
+  },
+}
+```
+
+A string is the path of a Lua saver, and `false` hides a saver. The watcher closes a command saver when you are active again. Between that and whatever key the program itself quits on, it wakes like any other, as long as idle time can be measured.
+
+## Idle detection
+
+Rex has no idle signal of its own yet, so each platform answers through a provider in [`idle.lua`](lua/screensaver/idle.lua):
+
+| Provider | Platform | How |
+| --- | --- | --- |
+| `mac` | macOS | The HID system's idle time, from `ioreg`. The same clock the system screen saver uses. |
+| `command` | any | The `idle_command` option. |
+
+With `idle = "auto"`, `idle_command` is used if set, then `mac`. On a machine where neither applies, the watcher still runs, and savers start from the actions and wake on a key.
+
+To cover another machine today, give it any program that prints how many seconds the person has been idle:
+
+```lua
+opts = { idle_command = { "/path/to/idle-seconds" } }
+```
+
+To add a platform for good, add a provider to `idle.lua`. The start and wake rules in [`policy.lua`](lua/screensaver/policy.lua) only see a number of seconds, so an idle event from Rex itself would slot in the same way.
+
+## Limits
+
+- Sessions on other hosts aren't covered yet. The watcher and the actions work with the sessions on this machine's server, and **Start Screensaver** says so on a remote session.
+- On macOS any pointer movement wakes the saver, since it resets the system's idle clock.
+- A saver is a terminal, so it draws in cells: block characters and 24-bit color, no images.
+
+## Development
+
+```sh
+tests/run.sh              # every runtime: luajit, lua, and rex
+tests/integration.sh      # only the integration test
+stylua . && luacheck . && lua-language-server --check . --checklevel=Warning
+```
+
+- `tests/logic_spec.lua` tests the code that never calls Rex: the screen, input, the idle policy and providers, options, the saver registry, and the DVD saver.
+- `tests/setup_spec.lua` tests `setup()` and the actions against a stand-in for Rex's Lua API.
+- `tests/integration.sh` starts a scratch Rex server with a made-up idle clock, and checks that savers start, draw, wake, and stay away. It never talks to your own Rex server.
+
+`tests/config.lua` loads your checkout, to try an action in your own session without installing anything:
+
+```sh
+rex do tests/config.lua --action screensaver_start
+```
+
+To watch a saver in the terminal you are in:
+
+```sh
+rex do lua/screensaver/run.lua saver=dvd
+```
+
+| Path | What's there |
+| --- | --- |
+| `lua/screensaver/init.lua` | `setup()`, the actions, and starting the watcher |
+| `lua/screensaver/watch.lua` | The watcher script: idle start, wake |
+| `lua/screensaver/run.lua` | The script that runs a Lua saver in its pane |
+| `lua/screensaver/pane.lua` | Opening, finding, and closing the floating panes |
+| `lua/screensaver/policy.lua`, `idle.lua` | When to start and wake, and where idle time comes from |
+| `lua/screensaver/screen.lua`, `input.lua`, `kit.lua` | What a saver draws on, what the terminal sends back, and helpers |
+| `lua/screensaver/registry.lua`, `options.lua` | Which savers there are, and the options |
+| `lua/screensaver/savers/` | The savers that ship |
+| `meta/` | lua-language-server stubs for Rex's Lua API. Never loaded at runtime. |
+
+## License
+
+MIT License. See [LICENSE](LICENSE).

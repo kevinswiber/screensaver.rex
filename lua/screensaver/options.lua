@@ -1,0 +1,210 @@
+-- The plugin's options: their defaults, and the checks that turn a typo into a clear error
+-- when the config loads. Never calls Rex.
+local M = {}
+
+local home = os.getenv("HOME") or ""
+
+---@param variable string
+---@param fallback string A path under the home directory.
+---@return string
+local function xdg(variable, fallback)
+  local value = os.getenv(variable)
+  return value and value ~= "" and value or home .. fallback
+end
+
+---Replace a leading ~ with the home directory.
+---@param path string
+---@return string
+function M.expand(path)
+  if path == "~" or path:sub(1, 2) == "~/" then
+    return home .. path:sub(2)
+  end
+  return path
+end
+
+---@class ScreensaverOptions
+M.defaults = {
+  -- Minutes without a key, click, or pointer move before a saver starts. 0 never starts one.
+  idle_minutes = 5,
+  -- The saver to start: a name, "random", or a list of names to pick from at random.
+  saver = "dvd",
+  -- Where the floating pane sits, as { x, y, width, height } fractions of the window.
+  bounds = { 0, 0, 1, 1 },
+  -- More savers, by name: the path of a Lua saver, { command = { ... } } for any program
+  -- that draws in a terminal, or false to hide one.
+  savers = {},
+  -- A directory whose *.lua files are savers, named for their files. false for none.
+  dir = xdg("XDG_CONFIG_HOME", "/.config") .. "/rex/screensavers",
+  -- What measures idle time: "auto", "mac", "command", or "none". See idle.lua.
+  idle = "auto",
+  -- For "command": a program and its arguments that prints the idle time in seconds.
+  idle_command = false,
+  -- The platform of the Rex apps that idle_command measures, such as "macos". false for any.
+  idle_platform = false,
+  -- Which sessions get a saver on idle: "attached" for the ones a Rex app has open, or "all".
+  sessions = "attached",
+  -- A key that starts the saver, such as "ctrl+cmd+l". false for none.
+  key = false,
+  -- Whether to run the background watcher that starts savers on idle and closes them when
+  -- the person is back. Without it, savers only start from the actions.
+  watch = true,
+  -- The rex CLI, when the watcher can't find it. false to look in the usual places.
+  rex_cli = false,
+  -- Where the watcher keeps its token and log.
+  state_dir = xdg("XDG_STATE_HOME", "/.local/state") .. "/rex/screensaver",
+}
+
+---@param message string
+local function fail(message)
+  error("screensaver: " .. message, 0)
+end
+
+---@param value any
+---@return boolean
+local function is_strings(value)
+  if type(value) ~= "table" or #value == 0 then
+    return false
+  end
+  for _, item in ipairs(value) do
+    if type(item) ~= "string" then
+      return false
+    end
+  end
+  return true
+end
+
+---Whether a saver's name is one a file and an argument can carry.
+---@param name any
+---@return boolean
+function M.is_name(name)
+  return type(name) == "string" and name:find("^[%w_][%w_%-]*$") ~= nil
+end
+
+local checks = {}
+
+function checks.idle_minutes(value)
+  return type(value) == "number" and value >= 0, "a number of minutes, 0 or more"
+end
+
+function checks.saver(value)
+  if type(value) == "string" then
+    return M.is_name(value), "a saver's name"
+  end
+  if not is_strings(value) then
+    return false, "a saver's name or a list of names"
+  end
+  for _, name in ipairs(value) do
+    if not M.is_name(name) then
+      return false, "a list of savers' names"
+    end
+  end
+  return true
+end
+
+function checks.bounds(value)
+  local expected = "{ x, y, width, height } as fractions of the window that fit inside it"
+  if type(value) ~= "table" or #value ~= 4 then
+    return false, expected
+  end
+  for _, number in ipairs(value) do
+    if type(number) ~= "number" then
+      return false, expected
+    end
+  end
+  local x, y, width, height = value[1], value[2], value[3], value[4]
+  return x >= 0 and y >= 0 and width > 0 and height > 0 and x + width <= 1 and y + height <= 1, expected
+end
+
+function checks.savers(value)
+  local expected = "a table of name = path, { command = { ... } }, { path = ... }, or false"
+  if type(value) ~= "table" then
+    return false, expected
+  end
+  for name, saver in pairs(value) do
+    if not M.is_name(name) then
+      return false, expected .. ' ("' .. tostring(name) .. "\" isn't a saver's name)"
+    end
+    local ok = saver == false or type(saver) == "string"
+    if type(saver) == "table" then
+      ok = (is_strings(saver.command) and saver.path == nil) or (type(saver.path) == "string" and saver.command == nil)
+      ok = ok and (saver.title == nil or type(saver.title) == "string")
+    end
+    if not ok then
+      return false, expected .. ' (see "' .. name .. '")'
+    end
+  end
+  return true
+end
+
+function checks.dir(value)
+  return value == false or type(value) == "string", "a directory or false"
+end
+
+function checks.idle(value)
+  return type(value) == "string" and value ~= "", 'an idle provider\'s name, "auto", or "none"'
+end
+
+function checks.idle_command(value)
+  return value == false or is_strings(value), "a program and its arguments, as a list"
+end
+
+function checks.idle_platform(value)
+  return value == false or type(value) == "string", 'a platform such as "macos", or false'
+end
+
+function checks.sessions(value)
+  return value == "attached" or value == "all", '"attached" or "all"'
+end
+
+function checks.key(value)
+  return value == false or (type(value) == "string" and value ~= ""), "a key or false"
+end
+
+function checks.watch(value)
+  return type(value) == "boolean", "true or false"
+end
+
+function checks.rex_cli(value)
+  return value == false or (type(value) == "string" and value ~= ""), "the path of the rex CLI, or false"
+end
+
+function checks.state_dir(value)
+  return type(value) == "string" and value ~= "", "a directory"
+end
+
+---The options to run with: the defaults, with `opts` over them. Raises a clear error for an
+---option that doesn't exist or has the wrong shape. Resolving its own result changes nothing,
+---which is how the watcher gets the same options the config loaded.
+---@param opts? table
+---@return ScreensaverOptions
+function M.resolve(opts)
+  if opts ~= nil and type(opts) ~= "table" then
+    fail("the options must be a table")
+  end
+  local options = {}
+  for key, value in pairs(M.defaults) do
+    options[key] = value
+  end
+  for key, value in pairs(opts or {}) do
+    if checks[key] == nil then
+      fail('there is no "' .. tostring(key) .. '" option')
+    end
+    options[key] = value
+  end
+  for key, check in pairs(checks) do
+    local ok, expected = check(options[key])
+    if not ok then
+      fail("the " .. key .. " option must be " .. expected)
+    end
+  end
+  if options.dir then
+    options.dir = M.expand(options.dir)
+  end
+  if options.rex_cli then
+    options.rex_cli = M.expand(options.rex_cli)
+  end
+  options.state_dir = M.expand(options.state_dir)
+  return options
+end
+
+return M
