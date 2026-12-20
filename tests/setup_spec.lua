@@ -291,11 +291,11 @@ check.test("stop closes every saver, in every session", function()
   })
 end)
 
-check.test("list gives every saver and where it comes from", function()
+check.test("list gives a script every saver and where it comes from", function()
   reset()
   setup({ savers = { clock = { command = { "tty-clock" } } } })
   local names = {}
-  for index, saver in ipairs(run("screensaver_list").savers) do
+  for index, saver in ipairs(run("screensaver_list", { origin = "cli" }).savers) do
     names[index] = saver.name .. ":" .. saver.source
   end
   check.eq(names, {
@@ -319,6 +319,60 @@ check.test("choose starts the saver picked from the list", function()
     ids[index] = item.id
   end
   check.eq(ids, { "clock", "dvd", "fire", "life", "matrix", "pipes", "starfield" })
+end)
+
+check.test("list shows the savers to a person, and starts the one they choose", function()
+  for _, origin in ipairs({ "palette", "key" }) do
+    reset()
+    setup()
+    world.pick = "pipes"
+    check.eq(run("screensaver_list", { session_id = "session:a", origin = origin }).saver, "pipes")
+    check.eq(#calls.picks[1].items, 6)
+  end
+end)
+
+-- The rows that the status shows a person, as title = subtitle.
+local function status_shown(opts)
+  reset()
+  setup(opts)
+  check.eq(run("screensaver_status"), nil)
+  local rows = {}
+  for _, item in ipairs(calls.picks[1].items) do
+    rows[item.title] = item.subtitle
+  end
+  return rows
+end
+
+check.test("status shows a person what is set up", function()
+  check.eq(status_shown({ idle_minutes = 1, saver = { "dvd", "fire" }, wake = { "key", "click" } }), {
+    Starts = "After 1 minute idle",
+    Saver = "At random from dvd, fire",
+    ["Wakes on"] = "key, click",
+    Watcher = "Started, with its log in /nonexistent/screensaver-test/watcher.log",
+    ["Showing now"] = "1",
+  })
+  local rows = status_shown({ watch = false, saver = "random" })
+  check.eq({ rows.Starts, rows.Saver, rows.Watcher }, { "Only from the actions", "At random from every saver", "Off" })
+  check.eq(status_shown({ idle_minutes = 2.5 }).Starts, "After 2.5 minutes idle")
+end)
+
+check.test("status gives a script the options, and opens no list", function()
+  reset()
+  setup({ idle_minutes = 3 })
+  local status = run("screensaver_status", { origin = "cli" })
+  check.eq({ status.options.idle_minutes, status.watcher.started, #status.showing }, { 3, true, 1 })
+  check.eq(#calls.picks, 0)
+end)
+
+check.test("a list that can't be shown says why", function()
+  reset()
+  setup()
+  rex.ui.pick = function()
+    return nil, "no_client"
+  end
+  check.raises(function()
+    run("screensaver_status")
+  end, "No Rex app is connected")
 end)
 
 check.test("choose does nothing when the list is dismissed", function()

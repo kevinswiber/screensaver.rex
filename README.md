@@ -74,8 +74,10 @@ Rex's configuration file gets no events and no timers, so a small watcher runs b
 | `screensaver_start` | **Start Screensaver** | Starts a saver over the focused window. Takes an optional `name`. |
 | `screensaver_choose` | **Choose Screensaver…** | Lists the savers and starts the one you pick. |
 | `screensaver_stop` | **Stop Screensaver** | Closes every saver, in every session. |
-| `screensaver_list` | **List Screensavers** | Returns every saver and where it comes from. |
-| `screensaver_status` | **Screensaver Status** | Returns the options in use, whether the watcher started, and the savers showing. |
+| `screensaver_list` | **List Screensavers** | Lists every saver and where it comes from. Choosing one starts it. |
+| `screensaver_status` | **Screensaver Status** | Shows the options in use, whether the watcher started, and how many savers are showing. |
+
+The last two show a list in the palette. Run from the CLI, they return their results instead, for scripts.
 
 ```sh
 rex do screensaver_start

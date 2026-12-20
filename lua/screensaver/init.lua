@@ -109,6 +109,33 @@ function M.list()
   return savers
 end
 
+---Whether a person ran the action from the app. Nothing shows them what an action returns, so
+---they get a list in the palette instead. A script gets the result.
+---@param ctx RexContext
+---@return boolean
+local function by_hand(ctx)
+  return ctx.origin == "palette" or ctx.origin == "key"
+end
+
+---Show a list in the command palette.
+---@param title string
+---@param placeholder string
+---@param items table[]
+---@return string? id The item chosen, or nil when the list was dismissed.
+local function show_list(title, placeholder, items)
+  local choice, reason, detail = rex.ui.pick({ title = title, placeholder = placeholder, items = items })
+  if type(choice) == "string" then
+    return choice
+  end
+  if reason == "cancelled" or reason == "timeout" then
+    return nil
+  end
+  if reason == "no_client" then
+    fail("No Rex app is connected to show the list")
+  end
+  fail("Could not show the list: " .. tostring(detail or reason or "no answer"))
+end
+
 ---@param ctx RexContext
 local function choose(ctx)
   local items = {}
@@ -116,17 +143,38 @@ local function choose(ctx)
     local detail = saver.command and table.concat(saver.command, " ") or saver.path
     items[#items + 1] = { id = saver.name, title = saver.title, subtitle = detail, detail = saver.source }
   end
-  local choice, reason, detail = rex.ui.pick({ title = "Screensaver", placeholder = "Choose a saver", items = items })
-  if type(choice) == "string" then
-    return start(ctx, choice)
+  local choice = show_list("Screensaver", "Choose a saver to start", items)
+  return choice and start(ctx, choice) or nil
+end
+
+---The status, as the rows of a list.
+---@param showing table[] The savers showing now.
+---@return table[]
+local function status_rows(showing)
+  local options = M.options
+  local starts = "Only from the actions"
+  if options.watch and options.idle_minutes > 0 then
+    starts = string.format("After %g minute%s idle", options.idle_minutes, options.idle_minutes == 1 and "" or "s")
   end
-  if reason == "cancelled" or reason == "timeout" then
-    return nil
+  local saver = options.saver
+  if type(saver) == "table" then
+    saver = "At random from " .. table.concat(saver, ", ")
+  elseif saver == "random" then
+    saver = "At random from every saver"
   end
-  if reason == "no_client" then
-    fail("No Rex app is connected to show the list of savers; run screensaver_start name=NAME")
+  local watcher = "Off"
+  if M.watcher.started then
+    watcher = "Started, with its log in " .. M.watcher.log
+  elseif options.watch then
+    watcher = "Not started: " .. tostring(M.watcher.error or "a script loaded this config")
   end
-  fail("Could not show the list of savers: " .. tostring(detail or reason or "no answer"))
+  return {
+    { id = "starts", title = "Starts", subtitle = starts },
+    { id = "saver", title = "Saver", subtitle = saver },
+    { id = "wakes", title = "Wakes on", subtitle = table.concat(options.wake, ", ") },
+    { id = "watcher", title = "Watcher", subtitle = watcher },
+    { id = "showing", title = "Showing now", subtitle = #showing == 0 and "None" or tostring(#showing) },
+  }
 end
 
 ---@param opts? table
@@ -165,19 +213,27 @@ function M.setup(opts)
   rex.action({
     name = "screensaver_list",
     title = "List Screensavers",
-    description = "Return every saver and where it comes from, for scripts",
+    description = "List every saver and where it comes from",
     category = "Screensaver",
-    run = function()
+    run = function(ctx)
+      if by_hand(ctx) then
+        return choose(ctx)
+      end
       return { savers = M.list() }
     end,
   })
   rex.action({
     name = "screensaver_status",
     title = "Screensaver Status",
-    description = "Return the options in use, whether the watcher started, and the savers showing",
+    description = "Show the options in use, whether the watcher started, and the savers showing",
     category = "Screensaver",
-    run = function()
-      return { options = M.options, watcher = M.watcher, showing = Pane.showing() }
+    run = function(ctx)
+      local showing = Pane.showing()
+      if by_hand(ctx) then
+        show_list("Screensaver Status", "Filter", status_rows(showing))
+        return nil
+      end
+      return { options = M.options, watcher = M.watcher, showing = showing }
     end,
   })
 
