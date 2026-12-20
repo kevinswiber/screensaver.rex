@@ -2,7 +2,7 @@
 
 A screensaver for [Rex](https://www.superlogical.com/rex/docs). When you stop typing and moving the pointer, a floating pane opens over the window of each session you have open, and a saver plays in it until you are back.
 
-![The six savers in turn: the DVD logo bouncing off a corner, matrix, fire, starfield, pipes, and life](assets/savers.gif)
+https://github.com/user-attachments/assets/e31c6ea2-209a-4aa8-af30-1a1f0435c5b0
 
 It ships with six savers, all on black:
 
