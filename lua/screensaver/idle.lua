@@ -14,6 +14,9 @@
 -- To support another platform, add a function to `M.providers` that returns such a table, or
 -- nil when it doesn't apply to this machine, and add its name to `M.auto`. Until then, the
 -- `idle_command` option covers any machine that has a program which prints its idle time.
+local Platform = require("screensaver.platform")
+local Token = require("screensaver.token")
+
 local M = {}
 
 ---`rex.exec`, or a stand-in for it.
@@ -117,8 +120,107 @@ function M.providers.mac(_, exec)
   return { name = "mac", platform = "macos", seconds = seconds, since = since }
 end
 
+-- How long what idle.ps1 said still stands. It says something every second.
+local WINDOWS_FRESH = 10
+-- How long to leave it before starting it again after it stopped.
+local WINDOWS_RETRY = 30
+
+---A line from idle.ps1: the seconds since any input, and since input that didn't move the pointer.
+---@param text string
+---@return number? idle
+---@return number? other
+function M.parse_windows(text)
+  local idle, other = text:match("(%d+%.%d+) (%d+%.%d+)%s*$")
+  return tonumber(idle), tonumber(other)
+end
+
+-- Windows: the system's own record of the last input. Only a program on the person's desktop may
+-- read it, so one runs for as long as the watcher does. A Rex server that runs as a Windows
+-- service isn't on a desktop. There, windows/idle-reporter.ps1 runs at sign-in and leaves the same
+-- numbers in a file.
+function M.providers.windows(options, exec)
+  if not Platform.windows then
+    return nil
+  end
+  local script = Token.read(Platform.directory(debug.getinfo(1, "S").source) .. "idle.ps1")
+  if not script then
+    return nil
+  end
+  local argv = Platform.powershell()
+  argv[#argv + 1] = "& {\n" .. script .. "\n}"
+  local report = options.state_dir .. "/idle.txt"
+
+  local service = false
+  local handle, started_at
+  local idle, other, said_at
+  local function start()
+    started_at = os.time()
+    -- Detached, or Rex would stop it when the timer that started it returns. It ends by itself
+    -- once nobody reads what it prints.
+    handle = exec.start(argv, {
+      detach = true,
+      stderr = false,
+      stdout = function(chunk)
+        if chunk:find("service", 1, true) then
+          service = true
+        end
+        local new_idle, new_other = M.parse_windows(chunk)
+        if new_idle then
+          idle, other, said_at = new_idle, new_other, os.time()
+        end
+      end,
+    })
+  end
+  start()
+
+  ---@return number? idle
+  ---@return number|string|nil other Or why there is no idle time.
+  local function read()
+    if service then
+      local text = Token.read(report)
+      local time = text and tonumber(text:match("^(%d+) "))
+      if not text or not time or math.abs(os.time() - time) > WINDOWS_FRESH then
+        return nil, "Rex runs as a Windows service here, so this needs windows/idle-reporter.ps1 (see the README)"
+      end
+      return M.parse_windows(text)
+    end
+    if said_at and os.time() - said_at <= WINDOWS_FRESH then
+      return idle, other
+    end
+    if os.time() - started_at >= WINDOWS_RETRY and not (handle and handle:running()) then
+      start()
+    end
+    return nil, "Windows hasn't said yet"
+  end
+
+  return {
+    name = "windows",
+    platform = "windows",
+    seconds = function()
+      local seconds, err = read()
+      return seconds, not seconds and err or nil
+    end,
+    since = function(kinds)
+      local wanted = {}
+      for _, kind in ipairs(kinds) do
+        wanted[kind] = true
+      end
+      -- Windows doesn't say what the input was, only whether the pointer moved with it. So it can
+      -- leave out moves, and nothing finer.
+      if wanted.move or not (wanted.key and wanted.click and wanted.scroll) then
+        return nil, "Windows only tells a moved pointer from the rest, so only the saver's own pane can tell"
+      end
+      local seconds, rest = read()
+      if not seconds then
+        return nil, rest --[[@as string]]
+      end
+      return rest --[[@as number]]
+    end,
+  }
+end
+
 -- The order `idle = "auto"` tries providers in.
-M.auto = { "command", "mac" }
+M.auto = { "command", "mac", "windows" }
 
 ---The provider to use, or nil when nothing on this machine can tell.
 ---@param options table Resolved options.

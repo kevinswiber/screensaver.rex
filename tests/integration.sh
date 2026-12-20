@@ -15,6 +15,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 rex_bin=${SCREENSAVER_TEST_REX:-rex}
 base=
 server_pid=
+host_pid=
 app_pid=
 failures=0
 checks=0
@@ -28,6 +29,11 @@ done
 
 rex_() {
   "$rex_bin" --autostart=false "$@"
+}
+
+# The second server, which stands in for another host.
+on_host() {
+  REX_SERVER=$host rex_ "$@"
 }
 
 # The watchers this test's server started: their arguments name the scratch directory.
@@ -46,6 +52,11 @@ cleanup() {
     done
     kill "$server_pid" 2>/dev/null
     wait "$server_pid" 2>/dev/null
+  fi
+  if [ -n "$host_pid" ]; then
+    on_host api call server.stop >/dev/null 2>&1
+    kill "$host_pid" 2>/dev/null
+    wait "$host_pid" 2>/dev/null
   fi
   [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null
   if [ -n "$base" ]; then
@@ -95,9 +106,20 @@ away() {
 here
 REX_SERVER="unix://$base/rex.sock"
 export REX_SERVER
+host="unix://$base/host.sock"
+
+# Another host: a server of its own, whose HOME and config know nothing of this plugin.
+mkdir -p "$base/host/home"
+: > "$base/host/init.lua"
+HOME="$base/host/home" XDG_CONFIG_HOME="$base/host/config" XDG_DATA_HOME="$base/host/data" \
+  XDG_STATE_HOME="$base/host/state" REX_SERVER="$host" \
+  "$rex_bin" server run --listen "$host" --state-dir "$base/host/rex" --restore=false \
+  --config "$base/host/init.lua" > "$base/host.log" 2>&1 < /dev/null &
+host_pid=$!
 HOME="$base/home" XDG_CONFIG_HOME="$base/xdg/config" XDG_DATA_HOME="$base/xdg/data" \
   XDG_STATE_HOME="$base/xdg/state" SCREENSAVER_TEST_IDLE_FILE="$idle_file" \
   SCREENSAVER_TEST_SAVERS="$base/savers" SCREENSAVER_TEST_WAKE_FILE="$base/wake" \
+  SCREENSAVER_TEST_HOST="$host" \
   "$rex_bin" server run --listen "$REX_SERVER" --state-dir "$base/state" --restore=false \
   --config "$root/tests/config.lua" > "$base/server.log" 2>&1 < /dev/null &
 server_pid=$!
@@ -111,6 +133,13 @@ until rex_ api call server.status >/dev/null 2>&1; do
   sleep 0.05
   i=$((i + 1))
 done
+
+i=0
+until on_host api call server.status >/dev/null 2>&1 || [ $i -ge 200 ]; do
+  sleep 0.05
+  i=$((i + 1))
+done
+there=$(on_host new other-host --cwd "$base/host/home" --shell=none --json -- /bin/sleep 3600 | jq -r .session_id)
 
 # The terminal runs sleep, so that no shell startup file is read.
 result=$(rex_ new screensaver-test --cwd "$base/home/work" --shell=none --json -- /bin/sleep 3600) || exit 1
@@ -133,6 +162,22 @@ saver_count_in() {
   rex_ api call -s "$1" session.view | jq -r '
     [.windows[] | .layers[] | select(.kind != "tiled") | .blocks[]? | select(.label == "Screensaver")]
     | length'
+}
+
+# The savers showing on the other host.
+savers_there() {
+  on_host api call -s "$there" session.view | jq -r '
+    .windows[] | .layers[] | select(.kind != "tiled") | .blocks[]?
+    | select(.label == "Screensaver") | .block_id'
+}
+
+# until_there N: wait up to 15 seconds for N savers on the other host.
+until_there() {
+  i=0
+  while [ "$(savers_there | grep -c .)" != "$1" ] && [ $i -lt 75 ]; do
+    sleep 0.2
+    i=$((i + 1))
+  done
 }
 
 focused() {
@@ -299,6 +344,15 @@ expect_match "an unknown saver is an error" "$out" 'There is no saver named "nop
 away
 until_count 1
 expect "going idle starts a saver" "$(saver_count)" "1"
+until_there 1
+expect "and one on another host" "$(savers_there | grep -c .)" "1"
+i=0
+until on_host capture -s "$there" -b "$(savers_there)" 2>/dev/null | grep -q VIDEO || [ $i -ge 50 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+expect_match "which draws there, where the plugin isn't installed" \
+  "$(on_host capture -s "$there" -b "$(savers_there)")" "VIDEO"
 block=$(savers)
 until_screen "$block" VIDEO
 sleep 1
@@ -311,6 +365,8 @@ expect "a nudge of the pointer leaves the saver up" "$(saver_count)" "1"
 printf '\033[<35;30;15M' | rex_ send -s "$session" -b "$block" >/dev/null
 until_count 0
 expect "a moved pointer closes it" "$(saver_count)" "0"
+until_there 0
+expect "and the one on the other host" "$(savers_there | grep -c .)" "0"
 sleep 5
 expect "a saver that was closed doesn't come straight back" "$(saver_count)" "0"
 
@@ -359,6 +415,35 @@ for _ in 1 2 3 4; do
 done
 expect "and it stays closed while the person is here" "$(saver_count)" "0"
 
+# Touching the saver on the other host closes them all.
+away
+until_count 1
+until_there 1
+i=0
+until on_host capture -s "$there" -b "$(savers_there)" 2>/dev/null | grep -q VIDEO || [ $i -ge 50 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+sleep 1
+on_host send -s "$there" -b "$(savers_there)" x >/dev/null 2>&1
+until_there 0
+expect "a key closes the saver on the other host" "$(savers_there | grep -c .)" "0"
+until_count 0
+expect "and that closes the ones here" "$(saver_count)" "0"
+
+# A host that can't be reached is noted, and doesn't keep the savers here from coming back.
+on_host api call server.stop >/dev/null 2>&1
+wait "$host_pid" 2>/dev/null
+host_pid=
+here
+sleep 6
+away
+until_count 1
+expect "savers start here without the other host" "$(saver_count)" "1"
+here
+until_count 0
+expect_match "and the log says that it can't be reached" "$(cat "$state/watcher.log")" "$host: "
+
 # A reload replaces the watcher rather than adding one.
 rex_ config reload >/dev/null 2>&1
 i=0
@@ -367,6 +452,22 @@ until [ "$(grep -c 'replaced by a newer watcher' "$state/watcher.log" 2>/dev/nul
   i=$((i + 1))
 done
 expect "after a reload there is still one watcher" "$(watchers | grep -c .)" "1"
+
+# A saver that was up before the reload is still the new watcher's to close.
+here
+away
+until_count 1
+rex_ config reload >/dev/null 2>&1
+i=0
+until [ "$(grep -c 'replaced by a newer watcher' "$state/watcher.log" 2>/dev/null)" = "2" ] || [ $i -ge 50 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+sleep 3
+expect "a saver stays up through a reload" "$(saver_count)" "1"
+here
+until_count 0
+expect "and the new watcher closes it" "$(saver_count)" "0"
 here
 away
 until_count 1
@@ -421,7 +522,7 @@ until_count 0
 echo key > "$base/wake"
 rex_ config reload >/dev/null 2>&1
 i=0
-until [ "$(grep -c 'replaced by a newer watcher' "$state/watcher.log" 2>/dev/null)" = "2" ] || [ $i -ge 175 ]; do
+until [ "$(grep -c 'replaced by a newer watcher' "$state/watcher.log" 2>/dev/null)" = "3" ] || [ $i -ge 175 ]; do
   sleep 0.2
   i=$((i + 1))
 done

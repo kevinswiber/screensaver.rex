@@ -7,15 +7,22 @@
 -- The saver draws on a screen (screen.lua). This file owns the terminal around it: the
 -- alternate screen, the size, the frame clock, and waking on the input that the wake option names.
 
+-- For a session on another host, bundle.lua sends this file there with the modules and the saver.
+
 local here = debug.getinfo(1, "S").source:gsub("^@", "")
+if package.config:sub(1, 1) == "\\" then
+  here = here:gsub("\\", "/")
+end
 local lua_dir = here:match("^(.*)/screensaver/[^/]+$") or "."
 package.path = lua_dir .. "/?.lua;" .. lua_dir .. "/?/init.lua;" .. package.path
 
 local Input = require("screensaver.input")
 local Kit = require("screensaver.kit")
 local Options = require("screensaver.options")
+local Platform = require("screensaver.platform")
 local Registry = require("screensaver.registry")
 local Screen = require("screensaver.screen")
+local Tty = require("screensaver.tty")
 
 local DEFAULT_FPS = 15
 -- Input in the first moments is the key or the hand that started the saver.
@@ -32,13 +39,18 @@ local ASK_SIZE = "\27[18t"
 -- Puts the terminal's own background back to what its theme says.
 local THEME_BACKGROUND = "\27]111\27\\"
 
+-- What a bundle calls the saver it carries.
+local BUNDLED = "screensaver.bundled_saver"
+
 ---@param target string A saver's file, or the name of one.
 ---@return ScreensaverSaverModule? saver
 ---@return string? error
 local function load_saver(target)
-  local path = target
-  if not target:find("/", 1, true) then
-    local found, err = Registry.find(Options.resolve(), target)
+  local path = Platform.slashes(target)
+  local chunk, err = package.preload[BUNDLED], nil
+  if not chunk and not path:find("/", 1, true) then
+    local found
+    found, err = Registry.find(Options.resolve(), target)
     if not found then
       return nil, err
     end
@@ -47,7 +59,9 @@ local function load_saver(target)
     end
     path = found.path
   end
-  local chunk, err = loadfile(path)
+  if not chunk then
+    chunk, err = loadfile(path)
+  end
   if not chunk then
     return nil, err
   end
@@ -104,7 +118,8 @@ local function run(argv)
 end
 
 -- How the terminal was set up, to put back on the way out when this was run by hand.
-local saved = run({ "/bin/sh", "-c", "stty -g < /dev/tty" })
+local save = Tty.save()
+local saved = save and run(save)
 local tty_mode = saved and saved.ok and saved.stdout:match("[%w:=%-]+") or nil
 
 local screen ---@type ScreensaverScreen?
@@ -139,8 +154,10 @@ local function stop()
   if reader then
     reader:kill()
   end
-  if tty_mode then
-    run({ "/bin/sh", "-c", 'stty "$1" < /dev/tty', "sh", tty_mode })
+  -- On Windows this takes a moment, and a saver's own pane is about to go anyway.
+  local restore = tty_mode and not (Platform.windows and args.name) and Tty.restore(tty_mode)
+  if restore then
+    run(restore)
   end
   rex.stop(0)
 end
@@ -175,15 +192,14 @@ end
 -- Reads the terminal a byte at a time. It prints R once the terminal stops echoing, which is
 -- when it is safe to ask for the size: the answer comes back as input.
 local ready = false
-local reader_script = "stty raw -echo < /dev/tty && printf R && exec cat /dev/tty"
 
 ---@param chunk string
 local function on_bytes(chunk)
   if not ready then
     ready = true
-    if chunk:sub(1, 1) == "R" then
-      chunk = chunk:sub(2)
-    end
+    local mode
+    chunk, mode = Tty.ready(chunk)
+    tty_mode = tty_mode or mode
     write(ASK_SIZE)
   end
   if chunk ~= "" then
@@ -203,10 +219,9 @@ local function draw_failure(message)
   for line in (message .. "\n"):gmatch("(.-)\n") do
     -- Long lines are cut to the width of the screen, a piece per row.
     local width = math.max(1, screen.columns - 4)
-    repeat
-      lines[#lines + 1] = line:sub(1, width)
-      line = line:sub(width + 1)
-    until line == ""
+    for start = 1, math.max(1, #line), width do
+      lines[#lines + 1] = line:sub(start, start + width - 1)
+    end
   end
   lines[#lines + 1] = ""
   lines[#lines + 1] = "Press any key to close."
@@ -228,6 +243,8 @@ local function draw(canvas)
 end
 
 local held = 0
+-- The frame in which a saver that can't be woken gives up.
+local gives_up ---@type integer?
 
 local function tick()
   frames = frames + 1
@@ -241,6 +258,14 @@ local function tick()
     end
   else
     held = 0
+  end
+
+  if not ready and not gives_up and not reader:running() then
+    -- Nothing typed here can close the saver, so it must not stay.
+    failed = "The keyboard can't be read here, so this closes by itself."
+    gives_up = frames + 5 * fps
+  elseif gives_up and frames >= gives_up then
+    return stop()
   end
 
   if not screen then
@@ -273,5 +298,5 @@ local function tick()
 end
 
 write(ENTER)
-reader = rex.exec.start({ "/bin/sh", "-c", reader_script }, { stdout = on_bytes, stderr = false })
+reader = assert(rex.exec.start(Tty.reader(), { stdout = on_bytes, stderr = false }))
 rex.every(1 / fps, tick)

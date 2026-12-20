@@ -1,23 +1,16 @@
 -- The plugin's options: their defaults, and the checks that turn a typo into a clear error
 -- when the config loads. Never calls Rex.
+local Platform = require("screensaver.platform")
+
 local M = {}
-
-local home = os.getenv("HOME") or ""
-
----@param variable string
----@param fallback string A path under the home directory.
----@return string
-local function xdg(variable, fallback)
-  local value = os.getenv(variable)
-  return value and value ~= "" and value or home .. fallback
-end
 
 ---Replace a leading ~ with the home directory.
 ---@param path string
 ---@return string
 function M.expand(path)
+  path = Platform.slashes(path)
   if path == "~" or path:sub(1, 2) == "~/" then
-    return home .. path:sub(2)
+    return Platform.home() .. path:sub(2)
   end
   return path
 end
@@ -37,8 +30,8 @@ M.defaults = {
   -- that draws in a terminal, or false to hide one.
   savers = {},
   -- A directory whose *.lua files are savers, named for their files. false for none.
-  dir = xdg("XDG_CONFIG_HOME", "/.config") .. "/rex/screensavers",
-  -- What measures idle time: "auto", "mac", "command", or "none". See idle.lua.
+  dir = Platform.config_dir() .. "/screensavers",
+  -- What measures idle time: "auto", "mac", "windows", "command", or "none". See idle.lua.
   idle = "auto",
   -- For "command": a program and its arguments that prints the idle time in seconds.
   idle_command = false,
@@ -46,6 +39,9 @@ M.defaults = {
   idle_platform = false,
   -- Which sessions get a saver on idle: "attached" for the ones a Rex app has open, or "all".
   sessions = "attached",
+  -- The other hosts whose sessions get a saver on idle too, by the labels that `rex hosts` lists.
+  -- The actions work in any session without this.
+  hosts = {},
   -- What wakes a saver: any of "key", "click", "scroll", and "move", which is the pointer moving.
   wake = { "key", "click", "scroll", "move" },
   -- A key that starts the saver, such as "ctrl+cmd+l". false for none.
@@ -56,7 +52,7 @@ M.defaults = {
   -- The rex CLI, when the watcher can't find it. false to look in the usual places.
   rex_cli = false,
   -- Where the watcher keeps its token and log.
-  state_dir = xdg("XDG_STATE_HOME", "/.local/state") .. "/rex/screensaver",
+  state_dir = Platform.state_dir(),
 }
 
 ---@param message string
@@ -183,6 +179,11 @@ end
 
 function checks.sessions(value)
   return value == "attached" or value == "all", '"attached" or "all"'
+end
+
+function checks.hosts(value)
+  local expected = "a list of hosts' labels"
+  return type(value) == "table" and (next(value) == nil or is_strings(value)), expected
 end
 
 function checks.wake(value)

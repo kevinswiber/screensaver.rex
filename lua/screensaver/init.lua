@@ -6,7 +6,9 @@
 
 local Options = require("screensaver.options")
 local Pane = require("screensaver.pane")
+local Platform = require("screensaver.platform")
 local Registry = require("screensaver.registry")
+local Token = require("screensaver.token")
 
 local M = {}
 
@@ -14,15 +16,15 @@ M.options = Options.resolve()
 -- What became of starting the watcher, for the status action.
 M.watcher = { started = false }
 
-local here = debug.getinfo(1, "S").source:gsub("^@", "")
-local watch_script = here:gsub("[^/]+$", "") .. "watch.lua"
+local lua_dir = Platform.directory(debug.getinfo(1, "S").source)
+local watch_script = lua_dir .. "watch.lua"
 
 -- Starts the watcher. The config may not wait on a command, so everything slow happens in
 -- this shell, after `setup()` has returned: making the state directory, finding the rex CLI,
 -- and writing the token that retires the watcher before this one.
 --
 -- The server that loaded the config is this shell's parent, and the CLI is the same program,
--- so the watcher runs the server's own version of rex.
+-- so the watcher runs the server's own version of rex. launch.ps1 does the same on Windows.
 local LAUNCH = [[
 state=$1 token=$2 script=$3 args=$4 cli=$5
 umask 077
@@ -48,6 +50,7 @@ if [ -z "$cli" ]; then
   exit 1
 fi
 printf %s "$token" > "$state/watcher.token" || exit 1
+export SCREENSAVER_REX="$cli"
 exec "$cli" --autostart=false do "$script" --all --args "$args" >> "$log" 2>&1
 ]]
 
@@ -56,9 +59,48 @@ local function fail(message)
   error(message, 0)
 end
 
+---@param state string The state directory.
+---@param token string
+---@return table? handle
+---@return string? error
+local function launch_on_windows(state, token)
+  local args_file = state .. "/watcher-" .. token .. ".json"
+  local script = Token.read(lua_dir .. "launch.ps1")
+  local args, err = rex.json.encode({
+    token = token,
+    token_file = state .. "/watcher.token",
+    options = M.options,
+    args_file = args_file,
+    log = state .. "/watcher.log",
+  })
+  if not script or not args then
+    return nil, err or "launch.ps1 is missing"
+  end
+  local argv = Platform.powershell()
+  argv[#argv + 1] = script
+  return rex.exec.start(argv, {
+    detach = true,
+    stdout = false,
+    stderr = false,
+    env = {
+      SCREENSAVER_STATE = state,
+      SCREENSAVER_TOKEN = token,
+      SCREENSAVER_WATCH = watch_script,
+      SCREENSAVER_ARGS = args,
+      SCREENSAVER_ARGS_FILE = args_file,
+      SCREENSAVER_REX = M.options.rex_cli or false,
+    },
+  })
+end
+
 local function start_watcher()
   local state = M.options.state_dir
-  local token = string.format("%d-%d-%d", os.time(), math.floor(os.clock() * 1e6), math.random(999999999))
+  local token = Token.new()
+  if Platform.windows then
+    local handle, err = launch_on_windows(state, token)
+    M.watcher = { started = handle ~= nil, error = err, log = state .. "/watcher.log" }
+    return
+  end
   local args, err = rex.json.encode({ token = token, token_file = state .. "/watcher.token", options = M.options })
   local handle
   if args then
@@ -75,20 +117,23 @@ end
 ---@param name? string The saver, or the one the `saver` option picks.
 ---@return { saver: string, block_id: string, already?: boolean }
 local function start(ctx, name)
-  if ctx.server then
-    fail("That session is on " .. ctx.server .. ". screensaver.rex only covers sessions on this machine for now.")
-  end
+  -- Set when the session is on another host. This runs here all the same, and the app passes the
+  -- calls on.
+  local remote = ctx.server ~= nil
   if not ctx.session_id then
     fail("The screensaver needs a session to show in")
   end
-  name = name or Registry.choose(M.options, rex.exec, math.random)
+  if not name then
+    local pick = remote and Registry.choose_portable or Registry.choose
+    name = pick(M.options, rex.exec, math.random)
+  end
   local saver, err = Registry.find(M.options, name or "")
   if not saver then
     fail(tostring(err))
   end
   ---@cast saver ScreensaverSaver
   local pane
-  pane, err = Pane.show(ctx.session_id, saver, M.options)
+  pane, err = Pane.show(ctx.session_id, saver, M.options, remote)
   if not pane then
     fail("Could not start the screensaver: " .. tostring(err))
   end
@@ -171,6 +216,11 @@ local function status_rows(showing)
   return {
     { id = "starts", title = "Starts", subtitle = starts },
     { id = "saver", title = "Saver", subtitle = saver },
+    {
+      id = "hosts",
+      title = "Other hosts",
+      subtitle = #options.hosts > 0 and table.concat(options.hosts, ", ") or "Only from the actions",
+    },
     { id = "wakes", title = "Wakes on", subtitle = table.concat(options.wake, ", ") },
     { id = "watcher", title = "Watcher", subtitle = watcher },
     { id = "showing", title = "Showing now", subtitle = #showing == 0 and "None" or tostring(#showing) },

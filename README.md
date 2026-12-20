@@ -18,15 +18,22 @@ It works across Rex, whatever is running in your panes: a shell, an editor, a co
 ## Requirements
 
 - [Rex](https://www.superlogical.com/rex/docs) with floating panes (`session.new_layer`)
-- macOS for starting on idle. Elsewhere, set [`idle_command`](#idle-detection), or start savers from the actions.
-- `/bin/sh` and `stty` where the Rex server runs, so macOS or Linux
+- macOS or Windows on the machine you sit at. Its sessions get savers, and so can [sessions on other hosts](#sessions-on-other-hosts), including Linux.
 - [clutch.rex](https://github.com/kevinswiber/clutch.rex), or a `require` in your own `init.lua`
 
-Tested with the Rex server and CLI 1.1.0-snapshot.3518 on macOS, on 2026-12-19.
+Tested on 2026-12-19 with these versions of the Rex server and CLI:
+
+| System | Rex |
+| --- | --- |
+| macOS | 1.1.0-snapshot.3518 and 1.0.2-snapshot.3416 |
+| Windows 11 | 1.1.0-snapshot.3518 |
+| Ubuntu 26.10, as another host | 1.1.0-snapshot.3507 |
 
 ## Installation
 
-Install it on the machine you sit at. That is where Rex's Lua runs and where idle time is measured.
+Install it on the machine you sit at. That is where Rex's Lua runs and where idle time is measured. Other hosts need nothing installed.
+
+On Windows, read `%APPDATA%\rex` wherever this page says `~/.config/rex`, and see [Windows](#windows) if your Rex server runs as a service.
 
 ### With clutch.rex
 
@@ -51,7 +58,7 @@ Install it on the machine you sit at. That is where Rex's Lua runs and where idl
 Clone the repository and call `setup()` from `~/.config/rex/init.lua`:
 
 ```lua
-local dir = os.getenv("HOME") .. "/src/screensaver.rex"
+local dir = os.getenv("HOME") .. "/src/screensaver.rex" -- on Windows, os.getenv("USERPROFILE")
 package.path = dir .. "/lua/?.lua;" .. dir .. "/lua/?/init.lua;" .. package.path
 
 require("screensaver").setup({ idle_minutes = 5 })
@@ -65,7 +72,7 @@ Then reload your Rex config (`rex config reload`).
 - **Waking.** Any key, a click, the wheel, or a moved pointer closes it, and the focus goes back to the pane you were in. The [`wake`](#what-wakes-a-saver) option narrows that down. The key that wakes the saver goes to the saver, not to your shell. One saver waking closes the rest.
 - **Once per absence.** A saver that you close, or that fails, doesn't come back until you have been active and gone idle again.
 
-Rex's configuration file gets no events and no timers, so a small watcher runs beside the server: `rex do lua/screensaver/watch.lua --all`. `setup()` starts it each time the config loads, and each load replaces the watcher before it, which is how a changed option takes effect. It stops when the server does. Its log is `~/.local/state/rex/screensaver/watcher.log`.
+Rex's configuration file gets no events and no timers, so a small watcher runs beside the server: `rex do lua/screensaver/watch.lua --all`. `setup()` starts it each time the config loads, and each load replaces the watcher before it, which is how a changed option takes effect. It stops when the server does. Its log is `watcher.log` in the [`state_dir`](#options).
 
 ## Actions
 
@@ -96,13 +103,14 @@ rex do screensaver_list --json
 | `savers` | `{}` | More savers by name. See [Adding a saver](#adding-a-saver). |
 | `dir` | `~/.config/rex/screensavers` | A directory whose `*.lua` files are savers. `false` for none. |
 | `sessions` | `"attached"` | Which sessions get a saver on idle: `"attached"` for the ones a Rex app has open, or `"all"`. |
+| `hosts` | `{}` | Other hosts whose sessions get a saver on idle too. See [Sessions on other hosts](#sessions-on-other-hosts). |
 | `key` | `false` | A key that starts the saver, such as `"ctrl+cmd+l"`. |
-| `idle` | `"auto"` | What measures idle time: `"auto"`, `"mac"`, `"command"`, or `"none"`. |
+| `idle` | `"auto"` | What measures idle time: `"auto"`, `"mac"`, `"windows"`, `"command"`, or `"none"`. |
 | `idle_command` | `false` | A program and its arguments that prints the idle time in seconds. |
 | `idle_platform` | `false` | The platform of the Rex apps that `idle_command` measures, such as `"macos"`. `false` for any. |
 | `watch` | `true` | Whether to run the watcher. Without it, savers only start from the actions. |
 | `rex_cli` | `false` | The path of the `rex` CLI, when the watcher can't find it. |
-| `state_dir` | `~/.local/state/rex/screensaver` | Where the watcher keeps its token and log. |
+| `state_dir` | `~/.local/state/rex/screensaver`, or `%LOCALAPPDATA%\rex\state\screensaver` on Windows | Where the watcher keeps its token and log. |
 
 An option that doesn't exist, or has the wrong shape, stops the config load with a message that names it.
 
@@ -124,9 +132,43 @@ opts = { wake = { "key", "click" } }
 ```
 
 - On macOS, this covers input anywhere on the Mac, whichever app has the focus.
+- On Windows, this covers input anywhere on the PC for the list above, and for any other list with all three of `"key"`, `"click"`, and `"scroll"`. Windows only tells a moved pointer from the rest, so a shorter list only covers input in the saver's own pane.
 - With `idle_command`, which gives one number for all input, a list without all four kinds only covers input in the saver's own pane.
 - `wake` doesn't change what keeps a saver from starting: moving the pointer still counts as being there.
 - A program run as a saver also closes on its own quit keys, whatever `wake` says.
+
+## Sessions on other hosts
+
+A session on another host, such as a Linux server, gets a saver from **Start Screensaver** like any other. Nothing has to be installed there: the saver travels with the pane that runs it.
+
+For savers on idle too, name the hosts, by the labels that `rex hosts` lists:
+
+```lua
+opts = { hosts = { "build", "lab" } }
+```
+
+- Going idle here starts a saver in each session that this machine's Rex app has open on those hosts. Other people's sessions there are left alone.
+- Coming back closes them all, wherever you touched first.
+- The watcher connects to each host when you go idle. Only name hosts that let you in without asking, such as with an SSH key that needs no touch or passphrase. Otherwise the prompt comes up while you are away.
+- A host that can't be reached is noted in the log and skipped.
+- A saver that is a [program](#any-terminal-program) runs on the host, which may not have it. On idle, hosts get one of the Lua savers from your `saver` option instead, or `dvd`.
+- **Stop Screensaver** closes the savers on the host whose session you run it in.
+
+## Windows
+
+The plugin works the same on Windows. One setup needs a step more: if you installed the Rex server as a Windows service with `rex server install`, it isn't on your desktop and can't see when you are idle. The watcher's log says so. Either:
+
+- Run this once from the plugin's directory, signed in as yourself. It starts a small reporter, now and each time you sign in, that keeps how long you have been idle in a file for the watcher. It records nothing else.
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File windows\idle-reporter.ps1
+  ```
+
+  To turn it off, run it again with `-Remove`.
+
+- Or run the server on your desktop instead, with `rex server install --user`.
+
+Starting savers from the actions needs neither.
 
 ## Adding a saver
 
@@ -289,9 +331,10 @@ Rex has no idle signal of its own yet, so each platform answers through a provid
 | Provider | Platform | How |
 | --- | --- | --- |
 | `mac` | macOS | The HID system's idle time, from `ioreg`. The same clock the system screen saver uses. When `wake` leaves something out, `osascript` says how long ago each kind of input was. |
+| `windows` | Windows | The time of the last input, from a small PowerShell helper that runs beside the watcher. Where the server is a [service](#windows), from the idle reporter. |
 | `command` | any | The `idle_command` option. |
 
-With `idle = "auto"`, `idle_command` is used if set, then `mac`. On a machine where neither applies, the watcher still runs, and savers start from the actions and wake on a key.
+With `idle = "auto"`, `idle_command` is used if set, then `mac` or `windows`. On a machine where none applies, the watcher still runs, and savers start from the actions and wake on a key.
 
 To cover another machine today, give it any program that prints how many seconds the person has been idle:
 
@@ -303,8 +346,8 @@ To add a platform for good, add a provider to `idle.lua`. The start and wake rul
 
 ## Limits
 
-- Sessions on other hosts aren't covered yet. The watcher and the actions work with the sessions on this machine's server, and **Start Screensaver** says so on a remote session.
-- On macOS any pointer movement wakes the saver, however small, unless [`wake`](#what-wakes-a-saver) leaves `"move"` out.
+- On Windows with Rex 1.0.1, a console window may flash when the config loads. Newer versions keep it hidden.
+- On macOS and Windows, any pointer movement wakes the saver, however small, unless [`wake`](#what-wakes-a-saver) leaves `"move"` out.
 - A saver is a terminal, so it draws in cells: block characters and 24-bit color, no images.
 
 ## Development
@@ -312,12 +355,13 @@ To add a platform for good, add a provider to `idle.lua`. The start and wake rul
 ```sh
 tests/run.sh              # every runtime: luajit, lua, and rex
 tests/integration.sh      # only the integration test
+pwsh tests/integration.ps1  # the integration test on Windows
 stylua . && luacheck . && lua-language-server --check . --checklevel=Warning
 ```
 
 - `tests/logic_spec.lua` tests the code that never calls Rex: the screen, input, the idle policy and providers, options, the saver registry, and the savers that ship.
 - `tests/setup_spec.lua` tests `setup()` and the actions against a stand-in for Rex's Lua API.
-- `tests/integration.sh` starts a scratch Rex server with a made-up idle clock, and checks that savers start, draw, wake, and stay away. It never talks to your own Rex server.
+- `tests/integration.sh` starts a scratch Rex server with a made-up idle clock, and a second one that stands in for another host, and checks that savers start, draw, wake, and stay away. It never talks to your own Rex server. `tests/integration.ps1` is a shorter version for Windows, where the other tests don't run.
 
 `tests/config.lua` loads your checkout, to try an action in your own session without installing anything:
 
@@ -335,9 +379,12 @@ rex do lua/screensaver/run.lua saver=dvd
 | --- | --- |
 | `lua/screensaver/init.lua` | `setup()`, the actions, and starting the watcher |
 | `lua/screensaver/watch.lua` | The watcher script: idle start, wake |
+| `lua/screensaver/host.lua`, `bundle.lua` | Savers on another host: the script that shows them, and packing a saver to send there |
 | `lua/screensaver/run.lua` | The script that runs a Lua saver in its pane |
 | `lua/screensaver/pane.lua` | Opening, finding, and closing the floating panes |
-| `lua/screensaver/policy.lua`, `idle.lua` | When to start and wake, and where idle time comes from |
+| `lua/screensaver/policy.lua`, `idle.lua`, `idle.ps1` | When to start and wake, and where idle time comes from |
+| `lua/screensaver/platform.lua`, `tty.lua`, `launch.ps1` | What differs on Windows: paths, the terminal, and starting the watcher |
+| `windows/idle-reporter.ps1` | Idle time for a server that runs as a [Windows service](#windows) |
 | `lua/screensaver/screen.lua`, `input.lua`, `kit.lua` | What a saver draws on, what the terminal sends back, and helpers |
 | `lua/screensaver/registry.lua`, `options.lua` | Which savers there are, and the options |
 | `lua/screensaver/savers/` | The savers that ship |

@@ -1,12 +1,12 @@
 -- Which savers there are, and where each one lives. A saver is found, in this order, in the
 -- `savers` option, in the `dir` option's directory, and among the ones that ship here.
 local Options = require("screensaver.options")
+local Platform = require("screensaver.platform")
 
 local M = {}
 
-local here = debug.getinfo(1, "S").source:gsub("^@", "")
 -- The savers that ship with the plugin, one file each.
-M.builtin_dir = here:gsub("[^/]+$", "") .. "savers"
+M.builtin_dir = Platform.directory(debug.getinfo(1, "S").source) .. "savers"
 M.builtin = { "dvd", "fire", "life", "matrix", "pipes", "starfield" }
 
 ---@class ScreensaverSaver
@@ -61,6 +61,22 @@ function M.find(options, name)
   return nil, 'There is no saver named "' .. name .. '"'
 end
 
+---The files in a directory, one per line.
+---@param dir string
+---@param exec ScreensaverExec
+---@return string
+local function listing(dir, exec)
+  local argv, opts = { "/bin/ls", "-1", dir }, { timeout = 5, stderr = false }
+  if Platform.windows then
+    -- `dir` is part of cmd. cmd gives characters like & and % in its own line a meaning, so the
+    -- path comes from a variable, which it fills in after it has read the line.
+    argv = { os.getenv("ComSpec") or "cmd.exe", "/d", "/v:on", "/c", "dir", "/b", "/a:-d", "!SCREENSAVER_DIR!" }
+    opts.env = { SCREENSAVER_DIR = '"' .. dir:gsub("/", "\\") .. '"', DIRCMD = false }
+  end
+  local result = exec(argv, opts)
+  return result and result.ok and result.stdout or ""
+end
+
 ---Every saver's name, in order. Lists the `dir` directory, so it runs a command: call it from
 ---an action or a script, not while the config loads.
 ---@param options ScreensaverOptions
@@ -72,13 +88,10 @@ function M.names(options, exec)
     seen[name] = true
   end
   if options.dir then
-    local result = exec({ "/bin/ls", "-1", options.dir }, { timeout = 5, stderr = false })
-    if result and result.ok then
-      for file in (result.stdout or ""):gmatch("[^\n]+") do
-        local name = file:match("^(.+)%.lua$")
-        if name and Options.is_name(name) then
-          seen[name] = true
-        end
+    for file in listing(options.dir, exec):gmatch("[^\r\n]+") do
+      local name = file:match("^(.+)%.lua$")
+      if name and Options.is_name(name) then
+        seen[name] = true
       end
     end
   end
@@ -108,6 +121,30 @@ function M.choose(options, exec, random)
     return names[random(#names)]
   end
   return wanted
+end
+
+---The saver to start now in a session on another host. A command saver may not be installed
+---there, so it stands aside for one written in Lua, which can be sent.
+---@param options ScreensaverOptions
+---@param exec ScreensaverExec `rex.exec`.
+---@param random fun(count: integer): integer `math.random`.
+---@return string name
+function M.choose_portable(options, exec, random)
+  local wanted = options.saver
+  local names
+  if wanted == "random" then
+    names = M.names(options, exec)
+  else
+    names = type(wanted) == "table" and wanted or { wanted }
+  end
+  local portable = {}
+  for _, name in ipairs(names) do
+    local saver = M.find(options, name)
+    if saver and saver.path then
+      portable[#portable + 1] = name
+    end
+  end
+  return #portable > 0 and portable[random(#portable)] or M.builtin[1]
 end
 
 return M

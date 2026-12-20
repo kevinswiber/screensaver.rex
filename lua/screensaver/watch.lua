@@ -10,6 +10,9 @@
 -- a watcher picks up changed options: it is replaced.
 
 local here = debug.getinfo(1, "S").source:gsub("^@", "")
+if package.config:sub(1, 1) == "\\" then
+  here = here:gsub("\\", "/")
+end
 local lua_dir = here:match("^(.*)/screensaver/[^/]+$") or "."
 package.path = lua_dir .. "/?.lua;" .. lua_dir .. "/?/init.lua;" .. package.path
 
@@ -18,10 +21,14 @@ local Options = require("screensaver.options")
 local Pane = require("screensaver.pane")
 local Policy = require("screensaver.policy")
 local Registry = require("screensaver.registry")
+local Token = require("screensaver.token")
 
 local args = rex.args or {}
 local options = Options.resolve(args.options)
 local token, token_file = args.token, args.token_file
+if args.args_file then
+  os.remove(args.args_file)
+end
 
 math.randomseed(os.time())
 
@@ -31,23 +38,22 @@ local last_message
 local function say(message)
   if message ~= last_message then
     last_message = message
-    io.stderr:write(os.date("%Y-%m-%d %H:%M:%S ") .. message .. "\n")
+    local line = os.date("%Y-%m-%d %H:%M:%S ") .. message .. "\n"
+    -- On Windows two watchers can't both have the log as their standard error.
+    local log = args.log and io.open(args.log, "a")
+    if log then
+      log:write(line)
+      log:close()
+    else
+      io.stderr:write(line)
+    end
   end
 end
 
 ---Whether this is still the watcher the config last started.
 ---@return boolean
 local function current()
-  if not token_file then
-    return true
-  end
-  local file = io.open(token_file, "r")
-  if not file then
-    return false
-  end
-  local text = file:read("*a")
-  file:close()
-  return text == token
+  return not token_file or Token.read(token_file) == token
 end
 
 local provider, why = Idle.pick(options, rex.exec)
@@ -62,7 +68,115 @@ local function track(session_id, block_id)
   Policy.shown(state, block_id, os.time())
 end
 
+-- Other hosts' savers stay up while this file holds the token they were started with. See host.lua.
+local hosts_file = options.state_dir .. "/hosts.token"
+-- What the policy knows those savers as, since none of their blocks are on this server.
+local HOSTS = "hosts"
+local host_script = lua_dir .. "/screensaver/host.lua"
+-- The script that shows savers on each other host, by the host's label, and whether it has shown any.
+local host_scripts = {} ---@type table<string, { handle: table, shown: boolean }>
+
+---@param label string
+---@param host_args table
+---@return { handle: table, shown: boolean }? script
+local function start_host(label, host_args)
+  local json, err = rex.json.encode(host_args)
+  local script = { shown = false }
+  if json then
+    local cli = os.getenv("SCREENSAVER_REX") or options.rex_cli or "rex"
+    script.handle, err = rex.exec.start(
+      { cli, "--autostart=false", "-S", label, "do", host_script, "--all", "--args", json },
+      {
+        -- Detached, or Rex would stop it when the timer that started it returns.
+        detach = true,
+        stdout = function(chunk)
+          script.shown = script.shown or chunk:find("showing", 1, true) ~= nil
+        end,
+        stderr = function(chunk)
+          -- `rex do` also says there what it is listening for.
+          local message = chunk:gsub("%s+$", "")
+          if not message:find("^listening:") and not message:find("^running:") then
+            say(label .. ": " .. message)
+          end
+        end,
+      }
+    )
+  end
+  if not script.handle then
+    say("can't reach " .. label .. ": " .. tostring(err))
+    return nil
+  end
+  return script
+end
+
+-- Whether a script was cut off from its host with savers up there.
+---@param script { handle: table, shown: boolean }
+---@return boolean
+local function cut_off(script)
+  if script.handle:running() then
+    return false
+  end
+  local result = script.handle:wait(0)
+  return script.shown and not (result and result.ok)
+end
+
+local function show_on_hosts()
+  if #options.hosts == 0 then
+    return
+  end
+  local platform = provider and provider.platform
+  local label = options.sessions ~= "all" and Pane.app_label(platform) or nil
+  if options.sessions ~= "all" and not label then
+    say("no Rex app on this machine has a label, so its sessions on other hosts can't be told apart")
+    return
+  end
+  local hosts_token = Token.new()
+  local ok, err = Token.write(hosts_file, hosts_token)
+  if not ok then
+    say("can't start savers on other hosts: " .. tostring(err))
+    return
+  end
+  Policy.shown(state, HOSTS, os.time())
+  local name = Registry.choose_portable(options, rex.exec, math.random)
+  for _, host in ipairs(options.hosts) do
+    host_scripts[host] = start_host(host, {
+      saver = name,
+      options = options,
+      platform = platform,
+      label = label,
+      file = hosts_file,
+      token = hosts_token,
+    })
+  end
+end
+
+local function wake_hosts()
+  if not state.showing[HOSTS] then
+    return
+  end
+  os.remove(hosts_file)
+  Policy.closed(state, HOSTS)
+  for host, script in pairs(host_scripts) do
+    if cut_off(script) then
+      start_host(host, { close = true })
+    end
+  end
+  host_scripts = {}
+end
+
+-- Whether any host shows a saver, may still, or is about to.
+---@return boolean
+local function hosts_showing()
+  for _, script in pairs(host_scripts) do
+    if script.handle:running() or cut_off(script) then
+      return true
+    end
+  end
+  return false
+end
+
 local function wake()
+  wake_hosts()
   for block_id, session_id in pairs(sessions) do
     if not Pane.close(session_id, block_id) then
       -- Already gone, and its block_closed isn't coming.
@@ -96,6 +210,7 @@ local function show()
     end
   end
   say("idle: started " .. saver.name .. " in " .. shown .. " session(s)")
+  show_on_hosts()
 end
 
 -- Only asked for when some input should leave the savers up.
@@ -125,6 +240,15 @@ local function schedule(delay)
 end
 
 local function act()
+  if state.showing[HOSTS] then
+    if not Token.read(hosts_file) then
+      say("active again on another host: closing savers")
+      wake()
+    elseif not hosts_showing() then
+      -- No session there was open in the app, or no host answered.
+      wake_hosts()
+    end
+  end
   local idle, err
   if provider then
     idle, err = provider.seconds()
@@ -184,9 +308,14 @@ say(
     .. " min"
 )
 
--- Savers already showing, from before this watcher started.
-for _, pane in ipairs(Pane.showing()) do
-  track(pane.session_id, pane.block_id)
-end
+-- The ones on other hosts belong to the watcher before this one. Without the file they close.
+os.remove(hosts_file)
 
-schedule(1)
+-- In a timer, since Rex only lets a script at the sessions once the script has loaded.
+rex.after(0, function()
+  -- Savers already showing, from before this watcher started.
+  for _, pane in ipairs(Pane.showing()) do
+    track(pane.session_id, pane.block_id)
+  end
+  schedule(1)
+end)

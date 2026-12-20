@@ -267,15 +267,71 @@ check.test("start says why it can't", function()
     run("screensaver_start", nil, { name = "nope" })
   end, 'There is no saver named "nope"')
   check.raises(function()
-    run("screensaver_start", { session_id = "session:a", server = "ubuntu" })
-  end, "That session is on ubuntu")
-  check.raises(function()
     run("screensaver_start", {})
   end, "needs a session")
   world.views["session:a"] = { windows = {} }
   check.raises(function()
     run("screensaver_start")
   end, "The session has no window")
+end)
+
+check.test("a session on another host gets the saver sent along", function()
+  reset()
+  setup({ savers = { clock = { command = { "tty-clock" } } }, saver = "clock" })
+  local there = { session_id = "session:a", origin = "palette", server = "ubuntu" }
+  -- A command saver may not be installed there, so it stands aside, unless it is asked for.
+  check.eq(run("screensaver_start", there).saver, "dvd")
+  local block = called("session.new_layer")[1].layout.block.options
+  check.eq({ block.command[1], block.command[3], block.command[4], block.command[6] }, { "rex", "do", "-e", "--args" })
+  check.eq({ block.shell, block.env.SCREENSAVER_CODE_1 ~= nil }, { "none", true })
+  check.eq(run("screensaver_start", there, { name = "clock" }).saver, "clock")
+  check.eq(called("session.new_layer")[2].layout.block.options, { command = { "tty-clock" } })
+end)
+
+-- Windows
+
+---Run `fn` as if on Windows.
+---@param fn fun()
+local function on_windows(fn)
+  local Platform = require("screensaver.platform")
+  Platform.windows = true
+  local ok, err = pcall(fn)
+  Platform.windows = false
+  if not ok then
+    error(err, 0)
+  end
+end
+
+check.test("on Windows, PowerShell starts the watcher, and takes its arguments from the environment", function()
+  reset()
+  local screensaver = setup({ watch = false })
+  on_windows(function()
+    reset()
+    screensaver.setup({ dir = false, state_dir = "C:\\state", idle_minutes = 3 })
+    check.eq(#calls.started, 1)
+    local argv, opts = calls.started[1].argv, calls.started[1].opts
+    check.eq(argv[1]:match("[^/]+$"), "powershell.exe")
+    check.eq(argv[#argv - 1], "-Command")
+    check.eq({ opts.detach, opts.stdout, opts.stderr }, { true, false, false })
+    check.eq(opts.env.SCREENSAVER_WATCH, root_dir .. "/lua/screensaver/watch.lua")
+    check.eq(calls.encoded.token, opts.env.SCREENSAVER_TOKEN)
+    check.eq(calls.encoded.args_file, opts.env.SCREENSAVER_ARGS_FILE)
+    check.eq(screensaver.watcher.started, true)
+  end)
+end)
+
+check.test("on Windows, the pane runs rex itself, with no shell", function()
+  reset()
+  setup()
+  on_windows(function()
+    run("screensaver_start")
+  end)
+  local block = called("session.new_layer")[1].layout.block.options
+  check.eq(
+    block.command,
+    { "rex.exe", "--autostart=false", "do", root_dir .. "/lua/screensaver/run.lua", "--args", "<json>" }
+  )
+  check.eq({ block.shell, block.login }, { "none", false })
 end)
 
 -- Stop, list, choose
@@ -348,12 +404,14 @@ check.test("status shows a person what is set up", function()
     Starts = "After 1 minute idle",
     Saver = "At random from dvd, fire",
     ["Wakes on"] = "key, click",
+    ["Other hosts"] = "Only from the actions",
     Watcher = "Started, with its log in /nonexistent/screensaver-test/watcher.log",
     ["Showing now"] = "1",
   })
   local rows = status_shown({ watch = false, saver = "random" })
   check.eq({ rows.Starts, rows.Saver, rows.Watcher }, { "Only from the actions", "At random from every saver", "Off" })
   check.eq(status_shown({ idle_minutes = 2.5 }).Starts, "After 2.5 minutes idle")
+  check.eq(status_shown({ hosts = { "build", "lab" } })["Other hosts"], "build, lab")
 end)
 
 check.test("status gives a script the options, and opens no list", function()

@@ -10,14 +10,17 @@ local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
 package.path = root_dir .. "/?.lua;" .. root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. package.path
 
 local check = require("tests.helpers.check")
+local Bundle = require("screensaver.bundle")
 local Idle = require("screensaver.idle")
 local Input = require("screensaver.input")
 local Kit = require("screensaver.kit")
 local Options = require("screensaver.options")
 local Pane = require("screensaver.pane")
+local Platform = require("screensaver.platform")
 local Policy = require("screensaver.policy")
 local Registry = require("screensaver.registry")
 local Screen = require("screensaver.screen")
+local Tty = require("screensaver.tty")
 
 -- Options that touch nothing outside the checkout.
 local function options(opts)
@@ -27,6 +30,130 @@ local function options(opts)
   end
   return Options.resolve(all)
 end
+
+---Run `fn` as if on Windows, or on anything else, with these environment variables.
+---@param windows boolean
+---@param env table<string, string>
+---@param fn fun()
+local function on_platform(windows, env, fn)
+  local was_windows, getenv = Platform.windows, os.getenv
+  Platform.windows = windows
+  ---@diagnostic disable-next-line: duplicate-set-field
+  os.getenv = function(name) -- luacheck: ignore 122
+    return env[name]
+  end
+  local ok, err = pcall(fn)
+  Platform.windows, os.getenv = was_windows, getenv -- luacheck: ignore 122
+  if not ok then
+    error(err, 0)
+  end
+end
+
+local WINDOWS_ENV = {
+  USERPROFILE = "C:\\Users\\me",
+  APPDATA = "C:\\Users\\me\\AppData\\Roaming",
+  LOCALAPPDATA = "C:\\Users\\me\\AppData\\Local",
+  SystemRoot = "C:\\Windows",
+}
+
+-- Platform
+
+check.test("files are under the home directory, or where XDG says", function()
+  on_platform(false, { HOME = "/home/me" }, function()
+    check.eq(Platform.config_dir(), "/home/me/.config/rex")
+    check.eq(Platform.state_dir(), "/home/me/.local/state/rex/screensaver")
+    check.eq(Platform.directory("@/plug/lua/init.lua"), "/plug/lua/")
+    check.eq(Platform.slashes("/a\\b"), "/a\\b")
+  end)
+  on_platform(false, { HOME = "/home/me", XDG_CONFIG_HOME = "/c", XDG_STATE_HOME = "/s" }, function()
+    check.eq({ Platform.config_dir(), Platform.state_dir() }, { "/c/rex", "/s/rex/screensaver" })
+  end)
+end)
+
+check.test("on Windows they are where Rex keeps its own, with forward slashes", function()
+  on_platform(true, WINDOWS_ENV, function()
+    check.eq(Platform.home(), "C:/Users/me")
+    check.eq(Platform.config_dir(), "C:/Users/me/AppData/Roaming/rex")
+    check.eq(Platform.state_dir(), "C:/Users/me/AppData/Local/rex/state/screensaver")
+    check.eq(Platform.directory("@C:\\plug\\lua\\init.lua"), "C:/plug/lua/")
+    check.eq(Options.expand("~\\savers"), "C:/Users/me/savers")
+  end)
+end)
+
+-- Terminal
+
+check.test("the terminal's first words are taken off, with the modes that Windows says", function()
+  check.eq({ Tty.ready("Rabc") }, { "abc" })
+  check.eq({ Tty.ready("R") }, { "" })
+  check.eq({ Tty.ready("R503,7 \27[8;24;80t") }, { "\27[8;24;80t", "503,7" })
+  on_platform(true, WINDOWS_ENV, function()
+    local argv = Tty.restore("503,7")
+    ---@cast argv -nil
+    check.eq(argv[#argv]:match("SetConsoleMode%(%$in, (%d+)%)"), "503")
+    check.eq(Tty.restore("nonsense"), nil)
+    check.eq(Tty.save(), nil)
+  end)
+end)
+
+-- Bundles
+
+-- Put a bundle's variables together the way a pane on another host does.
+local function unbundle(env)
+  local code, index = "", 1
+  while env[Bundle.VARIABLE .. index] do
+    code = code .. env[Bundle.VARIABLE .. index]
+    index = index + 1
+  end
+  return code
+end
+
+check.test("every saver that ships can be sent to another host, in parts that fit", function()
+  for _, name in ipairs(Registry.builtin) do
+    local path = Registry.builtin_dir .. "/" .. name .. ".lua"
+    local env, err = Bundle.env(path)
+    if not env then
+      error(name .. ": " .. tostring(err))
+    end
+    for variable, part in pairs(env) do
+      if #part > Bundle.PART_SIZE then
+        error(name .. ": " .. variable .. " is " .. #part .. " bytes")
+      end
+    end
+    local code = unbundle(env)
+    check.eq(code, (Bundle.build(path)))
+    assert((loadstring or load)(code))
+    check.eq(code:find('package.preload["screensaver.bundled_saver"]', 1, true) ~= nil, true)
+  end
+  check.eq(Bundle.BOOT:find('"', 1, true), nil)
+end)
+
+check.test("a bundle carries every module that the script and the savers load", function()
+  local carried = {}
+  for _, module in ipairs(Bundle.modules) do
+    carried["screensaver." .. module] = true
+  end
+  local code = assert(Bundle.build(Registry.builtin_dir .. "/fire.lua"))
+  for module in code:gmatch('require%("([%w_.]+)"%)') do
+    if not carried[module] then
+      error("a bundle requires " .. module .. " but doesn't carry it")
+    end
+  end
+end)
+
+check.test("a saver that can't be sent says why", function()
+  local path = os.tmpname()
+  local function saver(text)
+    local file = assert(io.open(path, "w"))
+    file:write(text)
+    file:close()
+    return select(2, Bundle.env(path))
+  end
+  local syntax, long = saver("return {"), saver("return { frame = '" .. ("x"):rep(Bundle.PART_SIZE) .. "' }")
+  os.remove(path)
+  check.eq(syntax:find("expected", 1, true) ~= nil or syntax:find("EOF", 1, true) ~= nil, true, syntax)
+  check.eq(long, "a line of the saver is too long to send to another host")
+  check.eq(Bundle.env("/nonexistent/saver.lua"), nil)
+end)
 
 -- Kit
 
@@ -441,6 +568,78 @@ check.test("a failing idle command reports why", function()
   check.eq({ provider.seconds() }, { nil, "my-idle exited with status 1" })
 end)
 
+-- What idle.ps1 prints, through a stand-in for rex.exec. Returns the provider, and a function
+-- that has the helper print something.
+local function windows_provider(opts)
+  local print_line
+  local exec = setmetatable({
+    start = function(_, start_opts)
+      print_line = start_opts.stdout
+      return {
+        running = function()
+          return true
+        end,
+      }
+    end,
+  }, {
+    __call = function()
+      return nil, "no such program"
+    end,
+  })
+  local provider, why = Idle.pick(options(opts), exec)
+  if not provider then
+    error(why)
+  end
+  return provider, print_line
+end
+
+check.test("on Windows a helper says the idle time, and tells the pointer from the rest", function()
+  on_platform(true, WINDOWS_ENV, function()
+    local provider, says = windows_provider()
+    check.eq({ provider.name, provider.platform }, { "windows", "windows" })
+    check.eq({ provider.seconds() }, { nil, "Windows hasn't said yet" })
+    says("3.5 120.5\r\n")
+    says("4.5 121.5\r\n5.5 122.5\r\n")
+    check.eq(provider.seconds(), 5.5)
+    check.eq(provider.since({ "key", "click", "scroll" }), 122.5)
+    check.eq((provider.since({ "key", "click" })), nil)
+    check.eq((provider.since({ "key", "move" })), nil)
+  end)
+end)
+
+check.test("in a Windows service the idle time comes from the reporter's file, while it is fresh", function()
+  local dir = os.tmpname()
+  os.remove(dir)
+  -- The report is next to this name, so that no directory has to be made.
+  local state_dir = assert(dir:match("^(.*)[/\\][^/\\]*$"))
+  local report = state_dir .. "/idle.txt"
+  if io.open(report, "r") then
+    error(report .. " is in the way")
+  end
+  on_platform(true, WINDOWS_ENV, function()
+    local provider, says = windows_provider({ state_dir = state_dir })
+    says("service\r\n")
+    local _, why = provider.seconds()
+    check.eq(tostring(why):find("windows/idle-reporter.ps1", 1, true) ~= nil, true)
+    local function reported(time)
+      local file = assert(io.open(report, "w"))
+      file:write(time .. " 61.5 300.5\n")
+      file:close()
+      return (provider.seconds())
+    end
+    local fresh, rest = reported(os.time()), provider.since({ "key", "click", "scroll" })
+    local stale = reported(os.time() - 60)
+    os.remove(report)
+    check.eq({ fresh, rest, stale }, { 61.5, 300.5, nil })
+  end)
+end)
+
+check.test("there is no Windows provider elsewhere", function()
+  on_platform(false, { HOME = "/home/me" }, function()
+    check.eq((Idle.pick(options({ idle = "windows" }), exec_with({}))), nil)
+  end)
+end)
+
 -- Options
 
 check.test("the defaults start the DVD saver after five minutes, over the whole window", function()
@@ -473,6 +672,9 @@ check.test("a typo is an error that names the option", function()
   check.raises(function()
     Options.resolve({ sessions = "some" })
   end, "the sessions option must be")
+  check.raises(function()
+    Options.resolve({ hosts = "build" })
+  end, "the hosts option must be")
 end)
 
 check.test("everything wakes a saver unless the wake option says what does", function()
@@ -489,7 +691,7 @@ check.test("everything wakes a saver unless the wake option says what does", fun
 end)
 
 check.test("a leading ~ is the home directory", function()
-  local home = os.getenv("HOME") or ""
+  local home = Platform.home()
   check.eq(Options.resolve({ dir = "~/savers", state_dir = "~" }).dir, home .. "/savers")
   check.eq(Options.expand("~x/y"), "~x/y")
 end)
@@ -513,7 +715,7 @@ check.test("the savers option adds a Lua saver or a command, and hides a saver",
   })
   local mine = Registry.find(resolved, "mine")
   ---@cast mine -nil
-  check.eq({ mine.source, mine.path }, { "option", (os.getenv("HOME") or "") .. "/mine.lua" })
+  check.eq({ mine.source, mine.path }, { "option", Platform.home() .. "/mine.lua" })
   local pipes = Registry.find(resolved, "pipes")
   ---@cast pipes -nil
   check.eq({ pipes.title, pipes.command, pipes.path }, { "Pipes", { "pipes.sh", "-t", "1" }, nil })
@@ -533,7 +735,24 @@ check.test("names lists what ships, the directory's Lua files, and the option", 
   end
   local resolved = options({ dir = "/savers", savers = { bonsai = { command = { "cbonsai" } }, rain = false } })
   check.eq(Registry.names(resolved, exec), { "bonsai", "dvd", "fire", "life", "matrix", "pipes", "pulse", "starfield" })
-  check.eq(listed, { "/bin/ls", "-1", "/savers" })
+  on_platform(false, {}, function()
+    Registry.names(resolved, exec)
+    check.eq(listed, { "/bin/ls", "-1", "/savers" })
+  end)
+end)
+
+check.test("on Windows cmd lists the directory, whose name never reaches its command line", function()
+  local listed, with
+  local function exec(argv, opts)
+    listed, with = argv, opts
+    return { ok = true, stdout = "pulse.lua\r\nnotes.txt\r\n" }
+  end
+  on_platform(true, WINDOWS_ENV, function()
+    local names = Registry.names(options({ dir = "C:/me & you/savers" }), exec)
+    check.eq(names, { "dvd", "fire", "life", "matrix", "pipes", "pulse", "starfield" })
+  end)
+  check.eq(table.concat(listed, " "):find("me & you", 1, true), nil)
+  check.eq(with.env.SCREENSAVER_DIR, '"C:\\me & you\\savers"')
 end)
 
 check.test("choose takes the option's saver, one of its list, or any saver at random", function()
@@ -546,6 +765,23 @@ check.test("choose takes the option's saver, one of its list, or any saver at ra
   check.eq(Registry.choose(options({ saver = "pulse" }), exec, last), "pulse")
   check.eq(Registry.choose(options({ saver = { "a", "b", "c" } }), exec, last), "c")
   check.eq(Registry.choose(options({ saver = "random", savers = { zed = "z.lua" } }), exec, last), "zed")
+end)
+
+check.test("another host gets a saver that can be sent there", function()
+  local function exec()
+    return { ok = false, stdout = "" }
+  end
+  local function last(count)
+    return count
+  end
+  local savers = { clock = { command = { "tty-clock" } }, zed = { command = { "zed" } } }
+  local function portable(saver)
+    return Registry.choose_portable(options({ saver = saver, savers = savers }), exec, last)
+  end
+  check.eq(portable("pipes"), "pipes")
+  check.eq(portable({ "fire", "clock" }), "fire")
+  check.eq(portable("clock"), "dvd")
+  check.eq(portable("random"), "starfield")
 end)
 
 -- Pane.find

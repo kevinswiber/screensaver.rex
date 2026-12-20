@@ -1,6 +1,9 @@
 -- The floating pane a saver runs in: opening it over a session's active window, finding the
 -- ones that are open, and closing them. Every function here calls the server, so none may run
 -- while the config loads.
+local Bundle = require("screensaver.bundle")
+local Platform = require("screensaver.platform")
+
 local M = {}
 
 -- A saver's pane is known by its label, so that the watcher, the actions, and a restarted
@@ -10,8 +13,7 @@ M.FLAVOR = "com.superlogical.terminal.shell"
 -- The error `show` gives for a session with nothing to cover.
 M.NO_WINDOW = "The session has no window"
 
-local here = debug.getinfo(1, "S").source:gsub("^@", "")
-M.run_script = here:gsub("[^/]+$", "") .. "run.lua"
+M.run_script = Platform.directory(debug.getinfo(1, "S").source) .. "run.lua"
 
 -- A Lua saver runs under `rex do`. Rex gives every terminal its own directory in REX_BIN_DIR,
 -- so the pane finds the same rex that serves it.
@@ -20,8 +22,9 @@ local RUN = 'exec "${REX_BIN_DIR:+$REX_BIN_DIR/}rex" --autostart=false do "$0" -
 ---The terminal options that run a saver.
 ---@param saver ScreensaverSaver
 ---@param options ScreensaverOptions
+---@param remote? boolean Whether the session is on another host, where this plugin's files aren't.
 ---@return table
-function M.block_options(saver, options)
+function M.block_options(saver, options, remote)
   if saver.command then
     -- Through the login shell, so that the program is found on the person's PATH.
     return { command = saver.command }
@@ -29,6 +32,23 @@ function M.block_options(saver, options)
   local args, err = rex.json.encode({ saver = saver.path, name = saver.name, wake = options.wake })
   if not args then
     error(err, 0)
+  end
+  if remote then
+    local env
+    env, err = Bundle.env(saver.path)
+    if not env then
+      error(err, 0)
+    end
+    -- No shell, since there is no telling which the host has. Rex finds itself in any terminal.
+    local command = { "rex", "--autostart=false", "do", "-e", Bundle.BOOT, "--args", args }
+    return { shell = "none", login = false, command = command, env = env }
+  end
+  if Platform.windows then
+    return {
+      shell = "none",
+      login = false,
+      command = { "rex.exe", "--autostart=false", "do", M.run_script, "--args", args },
+    }
   end
   return { shell = "none", login = false, command = { "/bin/sh", "-c", RUN, M.run_script, args } }
 end
@@ -56,9 +76,10 @@ end
 ---@param session_id string
 ---@param saver ScreensaverSaver
 ---@param options ScreensaverOptions
+---@param remote? boolean Whether the session is on another host.
 ---@return { block_id: string, layer_id?: string, already?: boolean }? pane
 ---@return string? error
-function M.show(session_id, saver, options)
+function M.show(session_id, saver, options, remote)
   local view, err = rex.call("session.view", { session_id = session_id })
   if not view then
     return nil, err
@@ -72,6 +93,10 @@ function M.show(session_id, saver, options)
       return { block_id = shown.block_id, layer_id = shown.layer_id, already = true }
     end
   end
+  local ok, block_options = pcall(M.block_options, saver, options, remote)
+  if not ok then
+    return nil, tostring(block_options)
+  end
   local result
   result, err = rex.call("session.new_layer", {
     session_id = session_id,
@@ -79,7 +104,7 @@ function M.show(session_id, saver, options)
     bounds = options.bounds,
     -- Focused, so that the key that wakes the saver goes to it and not to the pane below.
     focus = true,
-    layout = rex.layout.block({ flavor = M.FLAVOR, label = M.LABEL, options = M.block_options(saver, options) }),
+    layout = rex.layout.block({ flavor = M.FLAVOR, label = M.LABEL, options = block_options }),
   })
   if not result then
     return nil, err
@@ -146,9 +171,10 @@ end
 ---The sessions that get a saver when the person goes idle.
 ---@param options ScreensaverOptions
 ---@param platform? string Only count Rex apps on this platform, the one idle time was measured on.
+---@param label? string Only count the app with this label. Another host may have other people's.
 ---@return string[] session_ids
 ---@return string? error
-function M.sessions(options, platform)
+function M.sessions(options, platform, label)
   if options.sessions == "all" then
     return all_sessions()
   end
@@ -159,7 +185,8 @@ function M.sessions(options, platform)
   local ids, seen = {}, {}
   for _, client in ipairs(result.clients or {}) do
     local there = client.connection_state ~= "lost"
-    local matches = not platform or (client.info and client.info.platform == platform)
+    local info = client.info or {}
+    local matches = (not platform or info.platform == platform) and (not label or info.label == label)
     if there and matches then
       for _, session_id in ipairs(client.session_ids or {}) do
         if not seen[session_id] then
@@ -170,6 +197,20 @@ function M.sessions(options, platform)
     end
   end
   return ids
+end
+
+---The label of this machine's Rex app, which it goes by on every host it connects to.
+---@param platform? string
+---@return string? label
+function M.app_label(platform)
+  local result = rex.call("client.list", { kinds = { "app" } })
+  for _, client in ipairs(result and result.clients or {}) do
+    local info = client.info or {}
+    if info.label and client.connection_state ~= "lost" and (not platform or info.platform == platform) then
+      return info.label
+    end
+  end
+  return nil
 end
 
 return M
