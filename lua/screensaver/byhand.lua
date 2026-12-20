@@ -39,32 +39,72 @@ local function after(line, argument)
   return nil
 end
 
----The ways an argument of a saver's command can be written: as it is, and, for a file under the
----directory the program was started in, as its path from there.
----@param wanted string
+---A path with its `.` and `..` parts worked out, from a directory when it doesn't start at the
+---root. Links are not followed.
+---@param path string
 ---@param cwd? string
----@return string[]
-local function spellings(wanted, cwd)
-  local list = { wanted }
-  local under = cwd and (cwd == "/" and cwd or cwd .. "/")
-  if under and #wanted > #under and wanted:sub(1, #under) == under then
-    local path = wanted:sub(#under + 1)
-    list[2], list[3] = path, "./" .. path
+---@return string? resolved Nil for a path from a directory that isn't known.
+local function resolve(path, cwd)
+  if path:sub(1, 1) ~= "/" then
+    if not cwd then
+      return nil
+    end
+    path = cwd .. "/" .. path
   end
-  return list
+  local parts = {}
+  for part in path:gmatch("[^/]+") do
+    if part == ".." then
+      parts[#parts] = nil
+    elseif part ~= "." then
+      parts[#parts + 1] = part
+    end
+  end
+  return "/" .. table.concat(parts, "/")
 end
 
----What is left of a command line after an argument of a saver's command, however it is written.
+---Whether what is written on a command line is an argument of a saver's command: the same text,
+---or another path to the same file, such as one from the directory the program was started in.
+---@param written string
+---@param wanted string
+---@param cwd? string
+---@return boolean
+local function names(written, wanted, cwd)
+  if written == wanted then
+    return true
+  end
+  return wanted:sub(1, 1) == "/" and resolve(written, cwd) == resolve(wanted)
+end
+
+---What is left of a command line after an argument of a saver's command at its start, however it
+---is written, or nil if it starts with something else.
 ---@param line string
 ---@param wanted string
 ---@param cwd? string
 ---@return string?
 local function after_argument(line, wanted, cwd)
-  for _, spelling in ipairs(spellings(wanted, cwd)) do
-    local rest = after(line, spelling)
+  local file = basename(wanted)
+  -- The argument can hold spaces, so it may end with any of the words.
+  for _, past in line:gmatch("()%S+()") do
+    if line:sub(past - #file, past - 1) == file and names(line:sub(1, past - 1), wanted, cwd) then
+      return line:sub(past + 1)
+    end
+  end
+  return nil
+end
+
+---What is left of a command line after the first of its arguments that is the wanted one.
+---@param line string
+---@param wanted string
+---@param cwd? string
+---@return string?
+local function after_any_argument(line, wanted, cwd)
+  local space = line:find("%s%S")
+  while space do
+    local rest = after_argument(line:sub(space + 1), wanted, cwd)
     if rest then
       return rest
     end
+    space = line:find("%s%S", space + 1)
   end
   return nil
 end
@@ -91,13 +131,12 @@ end
 ---@return string?
 local function after_script(process)
   local line, script = process.line, process.script --[[@as string]]
-  for _, spelling in ipairs(spellings(script, process.cwd)) do
-    local _, last = (line .. " "):find(" " .. spelling .. " ", 1, true)
-    if last then
-      return line:sub(last + 1)
-    end
+  local rest = after_any_argument(line, script, process.cwd)
+  if rest then
+    return rest
   end
-  -- Named some other way, such as from the directory above: the first word with its file name.
+  -- Rex can't always read the working directory a path starts from, and a link is another path
+  -- to the same file. Then it is the first word with the script's file name.
   for at, word in line:gmatch("()(%S+)") do
     if at > 1 and basename(word) == basename(script) then
       return line:sub(at + #word + 1)
@@ -140,13 +179,7 @@ function M.runs_lua(process, run_script)
   if process.name ~= "rex" and process.name ~= "rex.exe" then
     return false
   end
-  local line = " " .. process.line .. " "
-  for _, spelling in ipairs(spellings(run_script, process.cwd)) do
-    if line:find(" " .. spelling .. " ", 1, true) then
-      return true
-    end
-  end
-  return false
+  return after_any_argument(process.line, run_script, process.cwd) ~= nil
 end
 
 ---Whether a process is a saver: a command from the `savers` option, or a Lua saver.
