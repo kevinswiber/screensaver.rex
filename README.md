@@ -2,6 +2,8 @@
 
 A screensaver for [Rex](https://www.superlogical.com/rex/docs). When you stop typing and moving the pointer, a floating pane opens over the window of each session you have open, and a saver plays in it until you are back.
 
+![The six savers in turn: the DVD logo bouncing off a corner, matrix, fire, starfield, pipes, and life](assets/savers.gif)
+
 It ships with six savers, all on black:
 
 - `dvd`: a bouncing DVD logo, where every glyph is its own pixel of a rainbow that drifts across the logo, jumps to a new color at each wall, and sparkles on a corner hit.
