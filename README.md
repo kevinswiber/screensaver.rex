@@ -73,6 +73,7 @@ Then reload your Rex config (`rex config reload`).
 - **Starting.** After `idle_minutes` without a key, a click, or a pointer move, a saver starts in the active window of every session a Rex app on this machine has open.
 - **Waking.** Any key, a click, the wheel, or a moved pointer closes it, and the focus goes back to the pane you were in. The [`wake`](#what-wakes-a-saver) option narrows that down. The key that wakes the saver goes to the saver, not to your shell. One saver waking closes the rest.
 - **Once per absence.** A saver that you close, or that fails, doesn't come back until you have been active and gone idle again.
+- **Not over your own.** A window where you already run a saver in a pane of your own is left as it is. That is a command from the [`savers`](#any-terminal-program) option typed at a shell, or a Lua saver under `rex do lua/screensaver/run.lua`. The other sessions still get theirs.
 
 Rex's configuration file gets no events and no timers, so a small watcher runs beside the server: `rex do lua/screensaver/watch.lua --all`. `setup()` starts it each time the config loads, and each load replaces the watcher before it, which is how a changed option takes effect. It stops when the server does. Its log is `watcher.log` in the [`state_dir`](#options).
 
@@ -351,6 +352,7 @@ To add a platform for good, add a provider to `idle.lua`. The start and wake rul
 - On Windows with Rex 1.0.1, a console window may flash when the config loads. Newer versions keep it hidden.
 - On macOS and Windows, any pointer movement wakes the saver, however small, unless [`wake`](#what-wakes-a-saver) leaves `"move"` out.
 - A saver is a terminal, so it draws in cells: block characters and 24-bit color, no images.
+- A saver that you run in a pane of your own is only noticed on macOS and Linux, in a session on this machine, and when it was started the way its `command` says, with the same arguments first. On Windows, and in a session on another host, the idle saver covers it.
 
 ## Development
 
@@ -361,7 +363,7 @@ pwsh tests/integration.ps1  # the integration test on Windows
 stylua . && luacheck . && lua-language-server --check . --checklevel=Warning
 ```
 
-- `tests/logic_spec.lua` tests the code that never calls Rex: the screen, input, the idle policy and providers, options, the saver registry, and the savers that ship.
+- `tests/logic_spec.lua` tests the code that never calls Rex: the screen, input, the idle policy and providers, options, the saver registry, savers started by hand, and the savers that ship.
 - `tests/setup_spec.lua` tests `setup()` and the actions against a stand-in for Rex's Lua API.
 - `tests/integration.sh` starts a scratch Rex server with a made-up idle clock, and a second one that stands in for another host, and checks that savers start, draw, wake, and stay away. It never talks to your own Rex server. `tests/integration.ps1` is a shorter version for Windows, where the other tests don't run.
 
@@ -384,6 +386,7 @@ rex do lua/screensaver/run.lua saver=dvd
 | `lua/screensaver/host.lua`, `bundle.lua` | Savers on another host: the script that shows them, and packing a saver to send there |
 | `lua/screensaver/run.lua` | The script that runs a Lua saver in its pane |
 | `lua/screensaver/pane.lua` | Opening, finding, and closing the floating panes |
+| `lua/screensaver/byhand.lua` | Finding savers that someone runs in a pane of their own |
 | `lua/screensaver/policy.lua`, `idle.lua`, `idle.ps1` | When to start and wake, and where idle time comes from |
 | `lua/screensaver/platform.lua`, `tty.lua`, `launch.ps1` | What differs on Windows: paths, the terminal, and starting the watcher |
 | `windows/idle-reporter.ps1` | Idle time for a server that runs as a [Windows service](#windows) |

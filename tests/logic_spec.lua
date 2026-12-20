@@ -1,5 +1,5 @@
 -- Tests for the code that never calls Rex: the saver kit, the screen, input, the idle policy,
--- idle providers, options, the saver registry, and the savers that ship.
+-- idle providers, options, the saver registry, savers started by hand, and the savers that ship.
 --
 --   luajit tests/logic_spec.lua
 --   lua tests/logic_spec.lua
@@ -11,6 +11,7 @@ package.path = root_dir .. "/?.lua;" .. root_dir .. "/lua/?.lua;" .. root_dir ..
 
 local check = require("tests.helpers.check")
 local Bundle = require("screensaver.bundle")
+local ByHand = require("screensaver.byhand")
 local Idle = require("screensaver.idle")
 local Input = require("screensaver.input")
 local Kit = require("screensaver.kit")
@@ -802,6 +803,115 @@ check.test("saver panes are the floating blocks with the saver's label", functio
   }
   check.eq(Pane.find(view), { { block_id = "block:saver", layer_id = "layer:f", window_id = "window:1" } })
   check.eq(Pane.find({}), {})
+end)
+
+-- Savers started by hand
+
+check.test("a saver's command typed at a shell is that saver", function()
+  local savers = {
+    hd = { command = { "/opt/bin/luajit", "/savers/hd.lua" } },
+    bonsai = { command = { "cbonsai", "--screensaver" } },
+    clock = { command = { "/bin/sh", "-c", "while :; do date; sleep 1; done" } },
+    mine = "/savers/mine.lua",
+    off = false,
+  }
+  local resolved = options({ savers = savers })
+  local function saver(line, process)
+    process = process or {}
+    process.line = line
+    return ByHand.is_saver(process, resolved, "/plugin/run.lua")
+  end
+  check.eq(saver("/opt/bin/luajit /savers/hd.lua"), true)
+  check.eq(saver("luajit /savers/hd.lua"), true, "the program found on the PATH")
+  check.eq(saver("luajit hd.lua", { cwd = "/savers" }), true, "the file named from its directory")
+  check.eq(saver("luajit ./hd.lua", { cwd = "/savers" }), true)
+  check.eq(saver("luajit hd.lua", { cwd = "/elsewhere" }), false)
+  check.eq(saver("/opt/bin/luajit /savers/hd.lua --fast"), true, "with more arguments")
+  check.eq(saver("/opt/bin/luajit"), false, "the interpreter alone")
+  check.eq(saver("/opt/bin/luajit /savers/other.lua"), false)
+  check.eq(saver("vim /savers/hd.lua"), false, "an editor with the saver's file open")
+  check.eq(saver("/usr/local/bin/cbonsai --screensaver"), true)
+  check.eq(saver("cbonsai --live"), false)
+  check.eq(saver("/bin/sh -c while :; do date; sleep 1; done"), true)
+  check.eq(saver("-zsh"), false)
+  check.eq(saver(""), false)
+end)
+
+check.test("a script that names its interpreter is known by the script", function()
+  local resolved = options({ savers = { fish = { command = { "asciiquarium" } } } })
+  local process = { line = "perl /opt/bin/asciiquarium", script = "/opt/bin/asciiquarium" }
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), true)
+  check.eq(ByHand.is_saver({ line = "perl /opt/bin/asciiquarium" }, resolved, "/plugin/run.lua"), false)
+end)
+
+check.test("rex do run.lua is a Lua saver", function()
+  local resolved = options()
+  local function saver(line, name, cwd)
+    return ByHand.is_saver({ line = line, name = name, cwd = cwd }, resolved, "/my plugin/screensaver/run.lua")
+  end
+  check.eq(saver("/Apps/Rex Server.app/rex do /my plugin/screensaver/run.lua saver=dvd", "rex"), true)
+  check.eq(saver("rex do screensaver/run.lua saver=dvd", "rex", "/my plugin"), true)
+  check.eq(saver("rex do /other/run.lua saver=dvd", "rex"), false)
+  check.eq(saver("rex do /my plugin/screensaver/run.lua.bak", "rex"), false)
+  check.eq(saver("vim /my plugin/screensaver/run.lua", "vim"), false)
+end)
+
+check.test("only what the active window shows, on this host, is looked at", function()
+  local function floating(block_id, label, state)
+    return { kind = "floating", state = state, blocks = { { block_id = block_id, label = label } } }
+  end
+  local view = {
+    active_window_id = "window:2",
+    windows = {
+      { window_id = "window:1", layers = { { kind = "tiled", blocks = { { block_id = "block:hidden" } } } } },
+      {
+        window_id = "window:2",
+        layers = {
+          {
+            kind = "tiled",
+            blocks = {
+              { block_id = "block:shell", host_id = "here" },
+              { block_id = "block:far", host_id = "there" },
+              { block_id = "block:any" },
+            },
+          },
+          floating("block:saver", "Screensaver"),
+          floating("block:notes", "notes"),
+          floating("block:away", "notes", "minimized"),
+        },
+      },
+    },
+  }
+  check.eq(ByHand.blocks(view, "here"), { "block:shell", "block:any", "block:notes" })
+  check.eq(ByHand.blocks(view), { "block:shell", "block:far", "block:any", "block:notes" })
+  check.eq(ByHand.blocks({}), {})
+end)
+
+check.test("command lines come from /proc, and from ps where there is none", function()
+  local asked
+  local function exec(argv)
+    asked = argv
+    return { ok = false, stdout = "   12 /bin/sh /savers/ttfx.sh\n  345 -zsh\n" }
+  end
+  local function open(path)
+    if path ~= "/proc/7/cmdline" then
+      return nil
+    end
+    return {
+      read = function()
+        return "luajit\0/savers/hd.lua\0"
+      end,
+      close = function() end,
+    }
+  end
+  check.eq(
+    ByHand.command_lines({ 7, 12, 345, 9 }, exec, open),
+    { ["7"] = "luajit /savers/hd.lua", ["12"] = "/bin/sh /savers/ttfx.sh", ["345"] = "-zsh" }
+  )
+  check.eq(asked, { "/bin/ps", "-ww", "-o", "pid=", "-o", "args=", "-p", "12,345,9" })
+  asked = nil
+  check.eq(ByHand.command_lines({ 7 }, exec, open), { ["7"] = "luajit /savers/hd.lua" })
+  check.eq(asked, nil)
 end)
 
 -- The DVD saver

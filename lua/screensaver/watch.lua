@@ -16,6 +16,7 @@ end
 local lua_dir = here:match("^(.*)/screensaver/[^/]+$") or "."
 package.path = lua_dir .. "/?.lua;" .. lua_dir .. "/?/init.lua;" .. package.path
 
+local ByHand = require("screensaver.byhand")
 local Idle = require("screensaver.idle")
 local Options = require("screensaver.options")
 local Pane = require("screensaver.pane")
@@ -198,18 +199,32 @@ local function show()
   if err then
     say("can't list the sessions: " .. tostring(err))
   end
-  local shown = 0
+  -- A window where someone runs a saver in a pane of their own has one already.
+  local looked, by_hand = pcall(ByHand.sessions, ids, options, rex.exec)
+  if not looked then
+    say("can't look for savers started by hand: " .. tostring(by_hand))
+    by_hand = {}
+  end
+  local shown, left = 0, 0
   for _, session_id in ipairs(ids) do
-    local pane
-    pane, err = Pane.show(session_id, saver, options)
-    if pane and pane.block_id then
-      track(session_id, pane.block_id)
-      shown = shown + 1
-    elseif not pane and err ~= Pane.NO_WINDOW then
-      say("can't show " .. saver.name .. " in " .. session_id .. ": " .. tostring(err))
+    if by_hand[session_id] then
+      left = left + 1
+    else
+      local pane
+      pane, err = Pane.show(session_id, saver, options)
+      if pane and pane.block_id then
+        track(session_id, pane.block_id)
+        shown = shown + 1
+      elseif not pane and err ~= Pane.NO_WINDOW then
+        say("can't show " .. saver.name .. " in " .. session_id .. ": " .. tostring(err))
+      end
     end
   end
-  say("idle: started " .. saver.name .. " in " .. shown .. " session(s)")
+  local message = "idle: started " .. saver.name .. " in " .. shown .. " session(s)"
+  if left > 0 then
+    message = message .. ", and left " .. left .. " where a saver runs already"
+  end
+  say(message)
   show_on_hosts()
 end
 
