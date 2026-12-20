@@ -99,7 +99,7 @@ local function reset()
         return view
       elseif method == "session.new_layer" then
         return { layer_id = "layer:new", block_ids = { "block:new" } }
-      elseif method == "block.close" then
+      elseif method == "block.close" or method == "session.disown_block" then
         return {}
       end
       return nil, "unexpected call: " .. method
@@ -236,6 +236,13 @@ check.test("start opens the saver in a focused floating pane over the active win
   check.eq({ command[1], command[2], command[5] }, { "/bin/sh", "-c", "<json>" })
   check.eq(command[4], root_dir .. "/lua/screensaver/run.lua")
   check.eq(calls.encoded, { saver = root_dir .. "/lua/screensaver/savers/dvd.lua", name = "dvd", wake = { "key" } })
+end)
+
+check.test("start gives the pane up, so that the app can size it", function()
+  reset()
+  setup()
+  run("screensaver_start")
+  check.eq(called("session.disown_block"), { { session_id = "session:a", block_ids = { "block:new" } } })
 end)
 
 check.test("start takes a saver by name, and runs a command saver through the shell", function()

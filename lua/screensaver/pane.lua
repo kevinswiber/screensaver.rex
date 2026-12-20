@@ -84,7 +84,14 @@ function M.show(session_id, saver, options)
   if not result then
     return nil, err
   end
-  return { block_id = result.block_ids and result.block_ids[1], layer_id = result.layer_id }
+  local block_id = result.block_ids and result.block_ids[1]
+  if block_id then
+    -- Whoever makes a pane owns it, and a terminal's size is up to its owner. Give it up, so that
+    -- the app showing it sizes it to the window at once. Kept, it would stay at 80x24 until the
+    -- pointer moved over the window, and the saver would start over then.
+    rex.call("session.disown_block", { session_id = session_id, block_ids = { block_id } })
+  end
+  return { block_id = block_id, layer_id = result.layer_id }
 end
 
 ---Close one saver pane. Its floating layer goes with it.

@@ -15,6 +15,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 rex_bin=${SCREENSAVER_TEST_REX:-rex}
 base=
 server_pid=
+app_pid=
 failures=0
 checks=0
 
@@ -46,6 +47,7 @@ cleanup() {
     kill "$server_pid" 2>/dev/null
     wait "$server_pid" 2>/dev/null
   fi
+  [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null
   if [ -n "$base" ]; then
     for pid in $(watchers); do
       kill "$pid" 2>/dev/null
@@ -372,6 +374,46 @@ until_count 1
 sleep 3
 expect "and it starts exactly one saver" "$(saver_count)" "1"
 here
+until_count 0
+
+# An app showing the session sizes a saver's pane at once, whoever started the saver.
+size() {
+  rex_ do -s "$session" -e "
+    local size = rex.block.call('com.superlogical.terminal', 'size', { block_id = '$1' })
+    print(size.columns .. 'x' .. size.rows)" 2>&1
+}
+until_size() {
+  i=0
+  until [ "$(size "$1")" = "$2" ] || [ $i -ge 25 ]; do
+    sleep 0.2
+    i=$((i + 1))
+  done
+}
+rex_ do "$root/tests/helpers/app.lua" --all columns=100 rows=30 > "$base/app.log" 2>&1 &
+app_pid=$!
+i=0
+until grep -q listening "$base/app.log" || [ $i -ge 50 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+here
+block=$(act screensaver_start name=pulse | jq -r .block_id)
+until_size "$block" 100x30
+expect "the app's size applies to a saver started by an action" "$(size "$block")" "100x30"
+until_screen "$block" "pulse 100x30"
+expect_match "and the saver draws at it" "$(screen "$block")" "pulse 100x30"
+act screensaver_stop >/dev/null
+until_count 0
+here
+sleep 6
+away
+until_count 1
+block=$(savers)
+until_size "$block" 100x30
+expect "and to one started on idle" "$(size "$block")" "100x30"
+kill "$app_pid" 2>/dev/null
+wait "$app_pid" 2>/dev/null
+act screensaver_stop >/dev/null
 until_count 0
 
 # With wake = "key", only a key closes a saver: not the pointer, a click, or the wheel, and not
