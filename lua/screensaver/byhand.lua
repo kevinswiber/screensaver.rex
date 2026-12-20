@@ -145,12 +145,12 @@ local function after_script(process)
   return nil
 end
 
----Whether a process runs a command: the same program, going by its file name, with the same
----arguments, and any more after them.
+---Whether a process runs a command as it is written: the same program, going by its file name,
+---with the same arguments, and any more after them.
 ---@param process ScreensaverProcess
 ---@param command string[]
 ---@return boolean
-function M.runs(process, command)
+local function runs_as_written(process, command)
   local program = command[1]
   if not program or program == "" then
     return false
@@ -169,6 +169,49 @@ function M.runs(process, command)
   return process.script ~= nil
     and basename(process.script) == basename(program)
     and with_arguments(after_script(process))
+end
+
+-- The options of `env` that take the argument after them.
+local ENV_TAKES_NEXT = { ["-u"] = true, ["--unset"] = true, ["-C"] = true, ["--chdir"] = true, ["-P"] = true }
+
+---The command that `env` runs, for a command that starts with it. `env` sets up the environment
+---and then becomes that command, so a running saver never shows `env` or its settings.
+---@param command string[]
+---@return string[]? behind Nil for another command, and for an `env` whose command can't be told.
+function M.behind_env(command)
+  local from = 1
+  while command[from] and basename(command[from]) == "env" do
+    from = from + 1
+    local argument = command[from]
+    while argument and (argument:sub(1, 1) == "-" or argument:find("=", 2, true)) do
+      if argument:match("^%-S") or argument:match("^%-%-split%-string") then
+        -- The command is inside a string that `env` splits by rules of its own.
+        return nil
+      end
+      from = from + (ENV_TAKES_NEXT[argument] and 2 or 1)
+      argument = command[from]
+    end
+  end
+  if from == 1 or not command[from] then
+    return nil
+  end
+  local behind = {}
+  for index = from, #command do
+    behind[#behind + 1] = command[index]
+  end
+  return behind
+end
+
+---Whether a process runs a command: as it is written, or as `env` leaves it.
+---@param process ScreensaverProcess
+---@param command string[]
+---@return boolean
+function M.runs(process, command)
+  if runs_as_written(process, command) then
+    return true
+  end
+  local behind = M.behind_env(command)
+  return behind ~= nil and runs_as_written(process, behind)
 end
 
 ---Whether a process is `rex do run.lua`, which runs a Lua saver.

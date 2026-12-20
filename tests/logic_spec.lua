@@ -861,6 +861,34 @@ check.test("a saver's command typed at a shell is that saver", function()
   check.eq(saver("/Apps/My Tool/bin/tool"), false)
 end)
 
+check.test("a saver that env starts is known by the command env runs", function()
+  local savers = {
+    ttfx = { command = { "/usr/bin/env", "TTFX_EFFECTS=matrix beams", "/bin/sh", "/savers/ttfx.sh" } },
+    rain = { command = { "env", "-i", "-u", "LANG", "TERM=xterm", "--", "env", "LINES=24", "cmatrix", "-s" } },
+    split = { command = { "env", "-S", "asciiquarium -t" } },
+    bare = { command = { "env", "COLUMNS=80" } },
+  }
+  local resolved = options({ savers = savers })
+  local function saver(line, cwd)
+    return ByHand.is_saver({ line = line, cwd = cwd }, resolved, "/plugin/run.lua")
+  end
+  check.eq(saver("/bin/sh /savers/ttfx.sh"), true)
+  check.eq(saver("sh ttfx.sh", "/savers"), true)
+  check.eq(saver("/usr/bin/env TTFX_EFFECTS=matrix beams /bin/sh /savers/ttfx.sh"), true, "before env is gone")
+  check.eq(saver("/bin/sh /savers/other.sh"), false)
+  check.eq(saver("/bin/sh"), false)
+  check.eq(saver("cmatrix -s"), true, "behind env's options, and a second env")
+  check.eq(saver("cmatrix"), false)
+  check.eq(saver("asciiquarium -t"), false, "a command that env splits from a string isn't known")
+  check.eq(saver("-zsh"), false)
+
+  check.eq(ByHand.behind_env({ "/usr/bin/env", "A=1", "--chdir=/tmp", "-C", "/", "cmatrix" }), { "cmatrix" })
+  check.eq(ByHand.behind_env({ "cmatrix", "env", "A=1" }), nil)
+  check.eq(ByHand.behind_env({ "env", "A=1" }), nil)
+  check.eq(ByHand.behind_env({ "env", "--split-string=cmatrix -s" }), nil)
+  check.eq(ByHand.behind_env({}), nil)
+end)
+
 check.test("a script that names its interpreter is known by the script", function()
   local resolved = options({ savers = { fish = { command = { "asciiquarium" } } } })
   local process = { line = "perl /opt/bin/asciiquarium", script = "/opt/bin/asciiquarium" }

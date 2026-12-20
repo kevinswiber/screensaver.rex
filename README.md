@@ -352,7 +352,7 @@ To add a platform for good, add a provider to `idle.lua`. The start and wake rul
 - On Windows with Rex 1.0.1, a console window may flash when the config loads. Newer versions keep it hidden.
 - On macOS and Windows, any pointer movement wakes the saver, however small, unless [`wake`](#what-wakes-a-saver) leaves `"move"` out.
 - A saver is a terminal, so it draws in cells: block characters and 24-bit color, no images.
-- A saver that you run in a pane of your own is only noticed on macOS and Linux, in a session on this machine, and when it was started the way its `command` says, with the same arguments first. On Windows, and in a session on another host, the idle saver covers it.
+- A saver that you run in a pane of your own is only noticed on macOS and Linux, in a session on this machine, and when it was started the way its `command` says, with the same arguments first. A `command` that starts with `env` is known by the command `env` runs. On Windows, and in a session on another host, the idle saver covers it.
 
 ## Development
 
