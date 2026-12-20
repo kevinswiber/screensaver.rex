@@ -13,6 +13,7 @@ local M = {}
 ---@class ScreensaverProcess A terminal's foreground process.
 ---@field line string Its command line, the arguments joined by spaces.
 ---@field name? string The file name of its executable, such as rex.
+---@field argv0? string Its first argument, the program as it was started.
 ---@field script? string For an interpreter, the script it runs.
 ---@field cwd? string Its working directory.
 
@@ -22,27 +23,87 @@ local function basename(path)
   return path:match("[^/]+$") or path
 end
 
+---What is left of a command line after the argument at its start, or nil if it starts with
+---something else. A command line joins its arguments with spaces, and an argument can hold
+---spaces of its own, so it is never split: the saver's command says where each argument ends.
 ---@param line string
+---@param argument string
+---@return string?
+local function after(line, argument)
+  if line == argument then
+    return ""
+  end
+  if argument ~= "" and line:sub(1, #argument + 1) == argument .. " " then
+    return line:sub(#argument + 2)
+  end
+  return nil
+end
+
+---The ways an argument of a saver's command can be written: as it is, and, for a file under the
+---directory the program was started in, as its path from there.
+---@param wanted string
+---@param cwd? string
 ---@return string[]
-local function words(line)
-  local list = {}
-  for word in line:gmatch("%S+") do
-    list[#list + 1] = word
+local function spellings(wanted, cwd)
+  local list = { wanted }
+  local under = cwd and (cwd == "/" and cwd or cwd .. "/")
+  if under and #wanted > #under and wanted:sub(1, #under) == under then
+    local path = wanted:sub(#under + 1)
+    list[2], list[3] = path, "./" .. path
   end
   return list
 end
 
----Whether a word of a running command line is the given word of a saver's command.
----@param word string
+---What is left of a command line after an argument of a saver's command, however it is written.
+---@param line string
 ---@param wanted string
 ---@param cwd? string
----@return boolean
-local function same(word, wanted, cwd)
-  if word == wanted then
-    return true
+---@return string?
+local function after_argument(line, wanted, cwd)
+  for _, spelling in ipairs(spellings(wanted, cwd)) do
+    local rest = after(line, spelling)
+    if rest then
+      return rest
+    end
   end
-  -- A file named from the directory the program was started in.
-  return cwd ~= nil and word:sub(1, 1) ~= "/" and cwd .. "/" .. word:gsub("^%./", "") == wanted
+  return nil
+end
+
+---What is left of a command line after the program at its start, or nil if that isn't the wanted
+---one, going by its file name.
+---@param line string
+---@param wanted string The program in a saver's command.
+---@param argv0? string The program as Rex has it, which keeps a path with spaces in it whole.
+---@return string?
+local function after_program(line, wanted, argv0)
+  local file = basename(wanted)
+  for _, program in ipairs({ wanted, argv0 or wanted, line:match("^%S+") or wanted }) do
+    local rest = basename(program) == file and after(line, program) or nil
+    if rest then
+      return rest
+    end
+  end
+  return nil
+end
+
+---What is left of a process's command line after the script it runs.
+---@param process ScreensaverProcess
+---@return string?
+local function after_script(process)
+  local line, script = process.line, process.script --[[@as string]]
+  for _, spelling in ipairs(spellings(script, process.cwd)) do
+    local _, last = (line .. " "):find(" " .. spelling .. " ", 1, true)
+    if last then
+      return line:sub(last + 1)
+    end
+  end
+  -- Named some other way, such as from the directory above: the first word with its file name.
+  for at, word in line:gmatch("()(%S+)") do
+    if at > 1 and basename(word) == basename(script) then
+      return line:sub(at + #word + 1)
+    end
+  end
+  return nil
 end
 
 ---Whether a process runs a command: the same program, going by its file name, with the same
@@ -51,31 +112,24 @@ end
 ---@param command string[]
 ---@return boolean
 function M.runs(process, command)
-  local wanted = words(table.concat(command, " "))
-  local running = words(process.line)
-  if #wanted == 0 then
+  local program = command[1]
+  if not program or program == "" then
     return false
   end
-  local starts = { 1 }
-  if process.script then
-    -- A script that names its interpreter in its first line runs as that interpreter's argument.
-    for index = 2, #running do
-      if basename(running[index]) == basename(process.script) then
-        starts[2] = index
-        break
-      end
+  ---@param rest? string What is left of the command line after the program.
+  local function with_arguments(rest)
+    for index = 2, rest and #command or 0 do
+      rest = rest and after_argument(rest, command[index], process.cwd)
     end
+    return rest ~= nil
   end
-  for _, start in ipairs(starts) do
-    local found = #running - start + 1 >= #wanted and basename(running[start]) == basename(wanted[1])
-    for index = 2, found and #wanted or 0 do
-      found = found and same(running[start + index - 1], wanted[index], process.cwd)
-    end
-    if found then
-      return true
-    end
+  if with_arguments(after_program(process.line, program, process.argv0)) then
+    return true
   end
-  return false
+  -- A script that names its interpreter in its first line runs as that interpreter's argument.
+  return process.script ~= nil
+    and basename(process.script) == basename(program)
+    and with_arguments(after_script(process))
 end
 
 ---Whether a process is `rex do run.lua`, which runs a Lua saver.
@@ -86,12 +140,9 @@ function M.runs_lua(process, run_script)
   if process.name ~= "rex" and process.name ~= "rex.exe" then
     return false
   end
-  -- The whole line first, for a path with spaces in it.
-  if (" " .. process.line .. " "):find(" " .. run_script .. " ", 1, true) then
-    return true
-  end
-  for _, word in ipairs(words(process.line)) do
-    if same(word, run_script, process.cwd) then
+  local line = " " .. process.line .. " "
+  for _, spelling in ipairs(spellings(run_script, process.cwd)) do
+    if line:find(" " .. spelling .. " ", 1, true) then
       return true
     end
   end

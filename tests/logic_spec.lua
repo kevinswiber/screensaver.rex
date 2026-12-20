@@ -812,6 +812,8 @@ check.test("a saver's command typed at a shell is that saver", function()
     hd = { command = { "/opt/bin/luajit", "/savers/hd.lua" } },
     bonsai = { command = { "cbonsai", "--screensaver" } },
     clock = { command = { "/bin/sh", "-c", "while :; do date; sleep 1; done" } },
+    spaced = { command = { "luajit", "/home/me/My Savers/spaced.lua" } },
+    tool = { command = { "/Apps/My Tool/bin/tool", "--saver" } },
     mine = "/savers/mine.lua",
     off = false,
   }
@@ -835,6 +837,18 @@ check.test("a saver's command typed at a shell is that saver", function()
   check.eq(saver("/bin/sh -c while :; do date; sleep 1; done"), true)
   check.eq(saver("-zsh"), false)
   check.eq(saver(""), false)
+  -- An argument with spaces in it stays whole.
+  check.eq(saver("luajit /home/me/My Savers/spaced.lua"), true)
+  check.eq(saver("luajit spaced.lua", { cwd = "/home/me/My Savers" }), true, "named from its directory")
+  check.eq(saver("luajit ./spaced.lua --fast", { cwd = "/home/me/My Savers" }), true)
+  check.eq(saver("luajit My Savers/spaced.lua", { cwd = "/home/me" }), true, "named from the one above")
+  check.eq(saver("luajit Savers/spaced.lua", { cwd = "/home/me" }), false)
+  check.eq(saver("luajit spaced.lua.bak", { cwd = "/home/me/My Savers" }), false)
+  check.eq(saver("luajit savers/hd.lua", { cwd = "/" }), true, "named from the root")
+  check.eq(saver("/Apps/My Tool/bin/tool --saver"), true, "a program with spaces in its path")
+  check.eq(saver("/My Apps/bin/tool --saver", { argv0 = "/My Apps/bin/tool" }), true, "as Rex names it")
+  check.eq(saver("/My Apps/bin/tool --saver"), false)
+  check.eq(saver("/Apps/My Tool/bin/tool"), false)
 end)
 
 check.test("a script that names its interpreter is known by the script", function()
@@ -842,6 +856,18 @@ check.test("a script that names its interpreter is known by the script", functio
   local process = { line = "perl /opt/bin/asciiquarium", script = "/opt/bin/asciiquarium" }
   check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), true)
   check.eq(ByHand.is_saver({ line = "perl /opt/bin/asciiquarium" }, resolved, "/plugin/run.lua"), false)
+  process = { line = "perl ../bin/asciiquarium", script = "/opt/bin/asciiquarium", cwd = "/opt/lib" }
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), true, "named from the directory above")
+  process = { line = "perl /opt/bin/other", script = "/opt/bin/other" }
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), false)
+
+  resolved = options({ savers = { mine = { command = { "/my savers/mine.sh", "--slow" } } } })
+  process = { line = "/bin/sh ./mine.sh --slow", script = "/my savers/mine.sh", cwd = "/my savers" }
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), true, "a script with spaces in its path")
+  process.line = "/bin/sh /my savers/mine.sh --slow"
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), true)
+  process.line = "/bin/sh ./mine.sh --fast"
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), false)
 end)
 
 check.test("rex do run.lua is a Lua saver", function()
@@ -851,6 +877,9 @@ check.test("rex do run.lua is a Lua saver", function()
   end
   check.eq(saver("/Apps/Rex Server.app/rex do /my plugin/screensaver/run.lua saver=dvd", "rex"), true)
   check.eq(saver("rex do screensaver/run.lua saver=dvd", "rex", "/my plugin"), true)
+  check.eq(saver("rex do my plugin/screensaver/run.lua saver=dvd", "rex", "/"), true)
+  check.eq(saver("rex do ./my plugin/screensaver/run.lua", "rex", "/"), true)
+  check.eq(saver("rex do plugin/screensaver/run.lua", "rex", "/"), false)
   check.eq(saver("rex do /other/run.lua saver=dvd", "rex"), false)
   check.eq(saver("rex do /my plugin/screensaver/run.lua.bak", "rex"), false)
   check.eq(saver("vim /my plugin/screensaver/run.lua", "vim"), false)
