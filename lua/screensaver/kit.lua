@@ -45,6 +45,26 @@ function M.rgb(color)
   return math.floor(color / 65536) % 256, math.floor(color / 256) % 256, color % 256
 end
 
+---A list of colors that run smoothly from each stop to the next.
+---@param stops integer[] Two or more colors, 0xRRGGBB.
+---@param count integer How many colors to make, 2 or more. The first and last stops are the ends.
+---@return integer[]
+function M.gradient(stops, count)
+  local colors = {}
+  for index = 1, count do
+    local at = (index - 1) / (count - 1) * (#stops - 1)
+    local stop = math.min(math.floor(at), #stops - 2)
+    local part = at - stop
+    local r, g, b = M.rgb(stops[stop + 1])
+    local to_r, to_g, to_b = M.rgb(stops[stop + 2])
+    local function mix(from, to)
+      return math.floor(from + (to - from) * part + 0.5)
+    end
+    colors[index] = mix(r, to_r) * 65536 + mix(g, to_g) * 256 + mix(b, to_b)
+  end
+  return colors
+end
+
 ---One axis of a bounce: the next position within 0..max, the direction after it, and whether
 ---it hit a wall.
 ---@param position number

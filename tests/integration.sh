@@ -206,7 +206,7 @@ expect_match "the watcher reads the idle command" "$(cat "$state/watcher.log" 2>
 out=$(act screensaver_list)
 expect "list has what ships, the directory's savers, and the option's" \
   "$(printf '%s' "$out" | jq -r '[.savers[] | .name + ":" + .source] | join(",")')" \
-  "broken:dir,clock:option,dvd:builtin,pipes:builtin,pulse:dir,starfield:builtin"
+  "broken:dir,clock:option,dvd:builtin,fire:builtin,life:builtin,matrix:builtin,pipes:builtin,pulse:dir,starfield:builtin"
 
 # The idle clock is made up, so the test has to say what a real hand would: `here` before
 # anything the person does. Left alone for three seconds, the watcher takes them for gone.
@@ -251,6 +251,19 @@ expect_match "stars are on screen" "$(screen "$block")" "•"
 expect "and on black too, in every cell" "$(off_black "$block")" "0"
 act screensaver_stop >/dev/null
 until_count 0
+
+# draws NAME TEXT: start a saver that ships, and check that TEXT shows.
+draws() {
+  here
+  block=$(act screensaver_start name="$1" | jq -r .block_id)
+  until_screen "$block" "$2"
+  expect_match "$1 is on screen" "$(screen "$block")" "$2"
+  act screensaver_stop >/dev/null
+  until_count 0
+}
+draws fire "▀"
+draws life "▀"
+draws matrix "ｱ"
 
 # A saver from the person's directory, a broken one, and a command.
 here

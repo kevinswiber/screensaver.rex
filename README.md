@@ -2,9 +2,12 @@
 
 A screensaver for [Rex](https://www.superlogical.com/rex/docs). When you stop typing and moving the pointer, a floating pane opens over the window of each session you have open, and a saver plays in it until you are back.
 
-It ships with three savers, all on black:
+It ships with six savers, all on black:
 
 - `dvd`: a bouncing DVD logo, where every glyph is its own pixel of a rainbow that drifts across the logo, jumps to a new color at each wall, and sparkles on a corner hit.
+- `fire`: flames along the bottom of the window.
+- `life`: Conway's Game of Life. Cells are born bright, deepen in color with age, and leave a fading trail, and a new colony is sown when one settles.
+- `matrix`: glyphs that rain down in green columns.
 - `pipes`: pipes that grow and turn until they fill the screen, then start over.
 - `starfield`: a flight through stars that brighten and speed up as they pass.
 
@@ -170,13 +173,48 @@ The table can have:
 | `screen.resized` | `true` on the first frame and on the first frame after the size changes. |
 | `screen.background` | The color behind every cell. It starts as the saver's `background`, and a saver can change it. `nil` is the terminal's own. |
 | `screen:put(x, y, text, color)` | Draws text from column `x`, row `y`, both from 1. A space erases its cell. `color` is optional. |
+| `screen:pixel(x, y, color)` | Draws a square pixel. There are two to a cell, so the grid is `columns` wide and twice `rows` tall. Without a `color`, erases it. |
+| `screen:dot(x, y, color)` | Draws a finer dot, in braille: the grid is twice `columns` wide and four times `rows` tall. The dots in a cell share the last color drawn there. Without a `color`, erases it. |
 | `screen:clear()` | Erases every cell. For `retained` savers. |
 
 Only the cells that changed are written to the terminal, so a saver can redraw everything each frame.
 
 A saver with a `background` should give its text a color too. Text without one is in the terminal's own text color, which may not show on it.
 
-`require("screensaver.kit")` has helpers for a saver: `Kit.hsl(hue, saturation, lightness)` makes a color, `Kit.bounce(position, direction, max, speed)` moves one axis of something that bounces, and `Kit.glyphs(text)` splits text into characters. [`savers/dvd.lua`](lua/screensaver/savers/dvd.lua) uses all three, and [`savers/pipes.lua`](lua/screensaver/savers/pipes.lua) is a `retained` one.
+A cell holds text, pixels, or dots, whichever was drawn there last.
+
+The rest of the library is in `screensaver.kit`, which any saver can load with `local Kit = require("screensaver.kit")`:
+
+| Function | Returns |
+| --- | --- |
+| `Kit.hsl(hue, saturation, lightness)` | A color, from a hue in degrees and two numbers from 0 to 1. |
+| `Kit.gradient(stops, count)` | A list of `count` colors that run smoothly through the `stops`. |
+| `Kit.rgb(color)` | A color's red, green, and blue, from 0 to 255. |
+| `Kit.bounce(position, direction, max, speed)` | One axis of something that bounces: its next position and direction, and whether it hit a wall. |
+| `Kit.glyphs(text)` | A list of the characters in some text. |
+
+Here they are together, as a comet that circles the window with a fading tail:
+
+```lua
+-- ~/.config/rex/screensavers/comet.lua
+local Kit = require("screensaver.kit")
+
+local TAIL = Kit.gradient({ 0xFFFFFF, 0x3080FF, 0x000018 }, 40)
+
+return {
+  fps = 30,
+  background = 0x000000,
+  frame = function(screen)
+    local middle_x, middle_y = screen.columns / 2, screen.rows
+    for back = #TAIL, 1, -1 do
+      local angle = (screen.tick - back) / 20
+      screen:pixel(middle_x + math.cos(angle) * middle_x * 0.8, middle_y + math.sin(angle) * middle_y * 0.8, TAIL[back])
+    end
+  end,
+}
+```
+
+The [savers that ship](lua/screensaver/savers) are written the same way, so they make good starting points: `fire` draws pixels, `matrix` draws text, and `pipes` is a short `retained` one.
 
 A saver that raises an error shows the error in its pane until you press a key.
 

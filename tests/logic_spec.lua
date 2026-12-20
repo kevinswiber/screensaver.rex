@@ -47,6 +47,11 @@ check.test("hsl wraps the hue", function()
   check.eq(Kit.hsl(360 + 30, 1, 0.5), Kit.hsl(30, 1, 0.5))
 end)
 
+check.test("a gradient runs through its stops, end to end", function()
+  check.eq(Kit.gradient({ 0x000000, 0xFF8000 }, 3), { 0x000000, 0x804000, 0xFF8000 })
+  check.eq(Kit.gradient({ 0x000000, 0x0000FF, 0x00FF00 }, 3), { 0x000000, 0x0000FF, 0x00FF00 })
+end)
+
 check.test("bounce moves, and turns at each wall", function()
   check.eq({ Kit.bounce(3, 1, 10, 1) }, { 4, 1, false })
   check.eq({ Kit.bounce(9.5, 1, 10, 1) }, { 10, -1, true })
@@ -159,6 +164,69 @@ check.test("changing the background repaints", function()
   check.eq(flushed(screen), "\27[0m\27[48;2;255;255;255m\27[2J\27[1;1H  \27[1;1HX")
   screen.background = nil
   check.eq(flushed(screen), "\27[0m\27[2J\27[1;1HX")
+end)
+
+check.test("two pixels share a cell: the glyph's color, and the one behind it", function()
+  local screen = Screen.new(4, 2)
+  screen:pixel(2, 1, 0xFF0000)
+  screen:pixel(2, 2, 0x0000FF)
+  screen:pixel(3, 2, 0x00FF00)
+  -- The cell after goes back to the terminal's own background.
+  check.eq(flushed(screen), "\27[0m\27[2J\27[1;2H\27[48;2;0;0;255m\27[38;2;255;0;0m▀\27[49m\27[38;2;0;255;0m▄")
+  -- Only the lower pixel changes, and only its cell is written.
+  screen:pixel(2, 2, 0x00FF00)
+  check.eq(flushed(screen), "\27[1;2H\27[48;2;0;255;0m\27[38;2;255;0;0m▀")
+  check.eq(screen:flush(), "")
+end)
+
+check.test("an erased pixel leaves the other one in its cell", function()
+  local screen = Screen.new(1, 1)
+  screen.background = 0x000010
+  screen:pixel(1, 1, 0xFF0000)
+  screen:pixel(1, 2, 0x0000FF)
+  screen:flush()
+  screen:pixel(1, 1)
+  check.eq(flushed(screen), "\27[48;2;0;0;16m\27[1;1H\27[38;2;0;0;255m▄")
+  screen:pixel(1, 2)
+  check.eq(flushed(screen), "\27[48;2;0;0;16m\27[1;1H ")
+end)
+
+check.test("text over a pixel sits on the screen's background again", function()
+  local screen = Screen.new(1, 1)
+  screen:pixel(1, 1, 0xFF0000)
+  screen:pixel(1, 2, 0x0000FF)
+  screen:flush()
+  screen:put(1, 1, "X", 0xFF0000)
+  check.eq(flushed(screen), "\27[1;1H\27[38;2;255;0;0mX")
+end)
+
+check.test("eight dots share a cell, and its last color", function()
+  local screen = Screen.new(2, 1)
+  screen:dot(1, 1, 0xFF0000)
+  screen:dot(1, 1, 0xFF0000)
+  check.eq(screen.glyphs, { "⠁" })
+  for y = 1, 4 do
+    for x = 1, 2 do
+      screen:dot(x, y, 0x0000FF)
+    end
+  end
+  screen:dot(4, 4, 0x00FF00)
+  check.eq({ screen.glyphs, screen.colors }, { { "⣿", "⢀" }, { 0x0000FF, 0x00FF00 } })
+  screen:dot(2, 1)
+  check.eq({ screen.glyphs[1], screen.colors[1] }, { "⣷", 0x0000FF })
+  screen:dot(4, 4)
+  check.eq(screen.glyphs[2], nil)
+end)
+
+check.test("pixels and dots outside the screen are dropped", function()
+  local screen = Screen.new(3, 2)
+  for _, at in ipairs({ { 0, 1 }, { 4, 1 }, { 1, 0 }, { 1, 5 } }) do
+    screen:pixel(at[1], at[2], 0xFF0000)
+  end
+  for _, at in ipairs({ { 0, 1 }, { 7, 1 }, { 1, 0 }, { 1, 9 } }) do
+    screen:dot(at[1], at[2], 0xFF0000)
+  end
+  check.eq(next(screen.glyphs), nil)
 end)
 
 -- Input
@@ -461,10 +529,10 @@ check.test("names lists what ships, the directory's Lua files, and the option", 
   local listed
   local function exec(argv)
     listed = argv
-    return { ok = true, stdout = "matrix.lua\nnotes.txt\nbad name.lua\nrain.lua\n" }
+    return { ok = true, stdout = "pulse.lua\nnotes.txt\nbad name.lua\nrain.lua\n" }
   end
   local resolved = options({ dir = "/savers", savers = { bonsai = { command = { "cbonsai" } }, rain = false } })
-  check.eq(Registry.names(resolved, exec), { "bonsai", "dvd", "matrix", "pipes", "starfield" })
+  check.eq(Registry.names(resolved, exec), { "bonsai", "dvd", "fire", "life", "matrix", "pipes", "pulse", "starfield" })
   check.eq(listed, { "/bin/ls", "-1", "/savers" })
 end)
 
@@ -624,6 +692,13 @@ local function watch_puts(screen)
     end
     return put(self, x, y, text, color)
   end
+  local pixel = screen.pixel
+  screen.pixel = function(self, x, y, color)
+    if x < 1 or x > self.columns or y < 1 or y > self.rows * 2 then
+      error("drew a pixel outside the screen at " .. x .. "," .. y)
+    end
+    return pixel(self, x, y, color)
+  end
   return puts
 end
 
@@ -682,17 +757,18 @@ check.test("pipes fill the screen, wipe it, and start over", function()
   check.eq({ emptied, restarted }, { true, true })
 end)
 
-check.test("pipes and stars stay on any screen, and through a new size", function()
-  for _, saver in ipairs({ pipes, dofile(root_dir .. "/lua/screensaver/savers/starfield.lua") }) do
-    for _, size in ipairs({ { 1, 1 }, { 2, 1 }, { 1, 5 }, { 7, 3 }, { 200, 50 } }) do
+check.test("every saver but the logo stays on any screen, and through a new size", function()
+  for _, name in ipairs({ "fire", "life", "matrix", "pipes", "starfield" }) do
+    local saver = dofile(root_dir .. "/lua/screensaver/savers/" .. name .. ".lua")
+    for _, size in ipairs({ { 1, 1 }, { 2, 1 }, { 1, 5 }, { 7, 3 }, { 120, 40 } }) do
       local screen = Screen.new(size[1], size[2])
       local state = saver.start(screen)
       watch_puts(screen)
-      play(saver, screen, state, 300)
+      play(saver, screen, state, size[1] > 100 and 60 or 300)
       screen:resize(30, 10)
-      play(saver, screen, state, 300)
+      play(saver, screen, state, 100)
       screen:resize(3, 2)
-      play(saver, screen, state, 300)
+      play(saver, screen, state, 100)
     end
   end
 end)
@@ -736,6 +812,142 @@ check.test("there are as many stars as the window has room for", function()
   screen:resize(400, 100)
   play(starfield, screen, state, 1)
   check.eq(#state.stars, 500)
+end)
+
+-- The color of a pixel, or nil where there is none.
+local function pixel_at(screen, x, y)
+  local index = math.floor((y - 1) / 2) * screen.columns + x
+  local glyph = screen.glyphs[index]
+  if glyph == "▀" then
+    return y % 2 == 1 and screen.colors[index] or screen.behinds[index]
+  end
+  return glyph == "▄" and y % 2 == 0 and screen.colors[index] or nil
+end
+
+-- The fire
+
+check.test("the fire burns along the bottom, and leaves the top dark", function()
+  local fire = dofile(root_dir .. "/lua/screensaver/savers/fire.lua")
+  local screen = Screen.new(80, 24)
+  local bottom, top, frames = 0, 0, 0
+  local state = fire.start(screen)
+  play(fire, screen, state, 100)
+  play(fire, screen, state, 100, function()
+    frames = frames + 1
+    for x = 1, 80 do
+      bottom = bottom + (pixel_at(screen, x, 48) and 1 or 0)
+      top = top + (pixel_at(screen, x, 1) and 1 or 0)
+    end
+  end)
+  check.eq(bottom, frames * 80)
+  if top > frames * 80 * 0.05 then
+    error("the fire fills the screen: " .. top .. " pixels lit along the top in " .. frames .. " frames")
+  end
+end)
+
+-- The Game of Life
+
+local life = dofile(root_dir .. "/lua/screensaver/savers/life.lua")
+
+-- The next generation worked out the slow way, from a set of live cells.
+local function next_generation(alive, width, height)
+  local after = {}
+  for y = 0, height - 1 do
+    for x = 0, width - 1 do
+      local count = 0
+      for dy = -1, 1 do
+        for dx = -1, 1 do
+          if (dx ~= 0 or dy ~= 0) and alive[(y + dy) % height * width + (x + dx) % width + 1] then
+            count = count + 1
+          end
+        end
+      end
+      local index = y * width + x + 1
+      after[index] = (count == 3 or (count == 2 and alive[index])) or nil
+    end
+  end
+  return after
+end
+
+local function set_of(list)
+  local set = {}
+  for _, index in ipairs(list) do
+    set[index] = true
+  end
+  return set
+end
+
+check.test("life follows the rules, edges and all, and draws every live cell", function()
+  local screen = Screen.new(21, 9)
+  local state = life.start(screen)
+  play(life, screen, state, 1)
+  local alive = set_of(state.live)
+  for generation = 1, 60 do
+    alive = next_generation(alive, 21, 18)
+    play(life, screen, state, 1)
+    check.eq(state.generation, generation)
+    check.eq(set_of(state.live), alive)
+    for index in pairs(alive) do
+      local x = (index - 1) % 21
+      check.eq(pixel_at(screen, x + 1, (index - 1 - x) / 21 + 1) ~= nil, true)
+    end
+  end
+end)
+
+check.test("a colony that loops is sown over, and what died fades away", function()
+  local screen = Screen.new(30, 10)
+  local state = life.start(screen)
+  play(life, screen, state, 1)
+  -- In place of the colony, a lone blinker, which repeats every two generations.
+  screen:clear()
+  for index in pairs(state.age) do
+    state.age[index] = 0
+  end
+  state.live = { 310, 311, 312 }
+  for _, index in ipairs(state.live) do
+    state.age[index] = 1
+  end
+  play(life, screen, state, 20)
+  check.eq(#state.live, 3)
+  check.eq(state.generation, 20)
+  local lit = 0
+  for y = 1, 20 do
+    for x = 1, 30 do
+      lit = lit + (pixel_at(screen, x, y) and 1 or 0)
+    end
+  end
+  -- Its three cells, and the two that just died and are fading.
+  check.eq(lit, 5)
+  local frames = 0
+  while state.generation > 0 and frames < 100 do
+    play(life, screen, state, 1)
+    frames = frames + 1
+  end
+  -- A few seconds after it started to repeat, and not at once.
+  check.eq({ state.generation, frames > 10 and frames < 40 }, { 0, true })
+  check.eq(#state.live > 3, true)
+end)
+
+-- The Matrix
+
+check.test("glyphs rain in every column, and no drop runs into the one below", function()
+  local matrix = dofile(root_dir .. "/lua/screensaver/savers/matrix.lua")
+  local screen = Screen.new(60, 20)
+  local state = matrix.start(screen)
+  local wet = {}
+  play(matrix, screen, state, 600, function()
+    for x, drops in ipairs(state.columns) do
+      for index = 2, #drops do
+        if drops[index].y >= drops[index - 1].y - drops[index - 1].tail then
+          error("a drop caught the one below it in column " .. x)
+        end
+      end
+    end
+    for index in pairs(screen.glyphs) do
+      wet[(index - 1) % 60 + 1] = true
+    end
+  end)
+  check.eq(#wet, 60)
 end)
 
 check.finish("logic_spec")

@@ -291,7 +291,15 @@ check.test("list gives every saver and where it comes from", function()
   for index, saver in ipairs(run("screensaver_list").savers) do
     names[index] = saver.name .. ":" .. saver.source
   end
-  check.eq(names, { "clock:option", "dvd:builtin", "pipes:builtin", "starfield:builtin" })
+  check.eq(names, {
+    "clock:option",
+    "dvd:builtin",
+    "fire:builtin",
+    "life:builtin",
+    "matrix:builtin",
+    "pipes:builtin",
+    "starfield:builtin",
+  })
 end)
 
 check.test("choose starts the saver picked from the list", function()
@@ -303,7 +311,7 @@ check.test("choose starts the saver picked from the list", function()
   for index, item in ipairs(calls.picks[1].items) do
     ids[index] = item.id
   end
-  check.eq(ids, { "clock", "dvd", "pipes", "starfield" })
+  check.eq(ids, { "clock", "dvd", "fire", "life", "matrix", "pipes", "starfield" })
 end)
 
 check.test("choose does nothing when the list is dismissed", function()
