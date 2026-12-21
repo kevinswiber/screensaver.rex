@@ -205,10 +205,17 @@ check.test("no watcher with watch = false, or when a script loads the config", f
   check.eq(setup({ watch = false }).watcher.started, false)
   check.eq(#calls.started, 0)
   reset()
-  ---@diagnostic disable-next-line: duplicate-set-field
-  rex.sleep = function() end
+  rex.args = {}
   setup()
   check.eq(#calls.started, 0)
+end)
+
+check.test("a config load that has rex.sleep, as in Rex 1.1, still starts the watcher", function()
+  reset()
+  ---@diagnostic disable-next-line: duplicate-set-field
+  rex.sleep = function() end
+  check.eq(setup().watcher.started, true)
+  check.eq(#calls.started, 1)
 end)
 
 check.test("a wrong option stops the load with its name", function()
