@@ -27,7 +27,7 @@ Tested on 2026-12-19 with these versions of the Rex server and CLI:
 
 | System | Rex |
 | --- | --- |
-| macOS | 1.1.0-snapshot.3518 and 1.0.2-snapshot.3416 |
+| macOS | 1.1.0-preview.2 (on 2026-12-21), 1.1.0-snapshot.3518 and 1.0.2-snapshot.3416 |
 | Windows 11 | 1.1.0-snapshot.3518 |
 | Ubuntu 26.10, as another host | 1.1.0-snapshot.3507 |
 

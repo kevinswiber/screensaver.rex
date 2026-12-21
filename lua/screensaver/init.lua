@@ -293,8 +293,9 @@ function M.setup(opts)
 
   M.watcher = { started = false }
   -- Only a server loading its config runs the watcher. A script that loads the config, as
-  -- `rex do init.lua --action NAME` does, has rex.sleep, and leaves the running watcher alone.
-  if rex.sleep == nil then
+  -- `rex do init.lua --action NAME` does, has rex.args, and leaves the running watcher alone.
+  -- rex.sleep can't tell the two apart: a config load has it too since Rex 1.1.
+  if rex.args == nil then
     if M.options.watch then
       start_watcher()
     else
