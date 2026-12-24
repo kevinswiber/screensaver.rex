@@ -79,7 +79,8 @@ end
 ---@param remote? boolean Whether the session is on another host.
 ---@return { block_id: string, layer_id?: string, already?: boolean }? pane
 ---@return string? error
-function M.show(session_id, saver, options, remote)
+---@param pause_file? string Only for a local idle launch.
+function M.show(session_id, saver, options, remote, pause_file)
   local view, err = rex.call("session.view", { session_id = session_id })
   if not view then
     return nil, err
@@ -98,6 +99,9 @@ function M.show(session_id, saver, options, remote)
     return nil, tostring(block_options)
   end
   local result
+  if pause_file and saver.command and not remote then
+    block_options.env = { SCREENSAVER_PAUSE_FILE = pause_file }
+  end
   result, err = rex.call("session.new_layer", {
     session_id = session_id,
     window_id = window_id,
