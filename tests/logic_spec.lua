@@ -20,6 +20,7 @@ local Policy = require("screensaver.policy")
 local Layout = require("screensaver.layout")
 local Registry = require("screensaver.registry")
 local Screen = require("screensaver.screen")
+local Token = require("screensaver.token")
 local Tty = require("screensaver.tty")
 
 -- Options that touch nothing outside the checkout.
@@ -621,28 +622,27 @@ check.test("on Windows a helper says the idle time, and tells the pointer from t
 end)
 
 check.test("in a Windows service the idle time comes from the reporter's file, while it is fresh", function()
-  local dir = os.tmpname()
-  os.remove(dir)
-  -- The report is next to this name, so that no directory has to be made.
-  local state_dir = assert(dir:match("^(.*)[/\\][^/\\]*$"))
-  local report = state_dir .. "/idle.txt"
-  if io.open(report, "r") then
-    error(report .. " is in the way")
-  end
   on_platform(true, WINDOWS_ENV, function()
-    local provider, says = windows_provider({ state_dir = state_dir })
+    local provider, says = windows_provider()
     says("service\r\n")
     local _, why = provider.seconds()
     check.eq(tostring(why):find("windows/idle-reporter.ps1", 1, true) ~= nil, true)
+    -- The report's name is always the same, so stand in a file that no other run of this shares.
+    local path, read = os.tmpname(), Token.read
+    ---@diagnostic disable-next-line: duplicate-set-field
+    Token.read = function(name)
+      return read(name == "/nonexistent/screensaver-test/idle.txt" and path or name)
+    end
     local function reported(time)
-      local file = assert(io.open(report, "w"))
+      local file = assert(io.open(path, "w"))
       file:write(time .. " 61.5 300.5\n")
       file:close()
       return (provider.seconds())
     end
     local fresh, rest = reported(os.time()), provider.since({ "key", "click", "scroll" })
     local stale = reported(os.time() - 60)
-    os.remove(report)
+    Token.read = read
+    os.remove(path)
     check.eq({ fresh, rest, stale }, { 61.5, 300.5, nil })
   end)
 end)
@@ -1601,12 +1601,19 @@ check.test("a pipe's pieces join up, cell after cell", function()
   state.pipes = { state.pipes[1] }
   local puts = watch_puts(screen)
   local joins, turns = 0, 0
-  play(pipes, screen, state, 400)
+  local drawn, pipe = 0, state.pipes[1]
+  play(pipes, screen, state, 400, function()
+    -- A new pipe waits for the next frame, so all that this one drew is the same pipe's.
+    for index = drawn + 1, #puts do
+      puts[index].pipe = pipe
+    end
+    drawn, pipe = #puts, state.pipes[1]
+  end)
   for index = 2, #puts do
     local from, to = puts[index - 1], puts[index]
     local dx, dy = to.x - from.x, to.y - from.y
-    -- Farther than one cell is a new pipe, begun somewhere else.
-    if math.abs(dx) + math.abs(dy) == 1 then
+    -- A new pipe begins anywhere, even right beside the end of the last one.
+    if from.pipe == to.pipe then
       local step, back = string.format("%d,%d", dx, dy), string.format("%d,%d", -dx, -dy)
       if not (OPENINGS[from.glyph][step] and OPENINGS[to.glyph][back]) then
         error(from.glyph .. " doesn't join " .. to.glyph .. " going " .. step)
@@ -1763,6 +1770,8 @@ check.test("life follows the rules, edges and all, and draws every live cell", f
   local alive = set_of(state.live)
   for generation = 1, 60 do
     alive = next_generation(alive, 21, 18)
+    -- However soon this colony starts to repeat, no other is sown over it.
+    state.ends_at = math.huge
     play(life, screen, state, 1)
     check.eq(state.generation, generation)
     check.eq(set_of(state.live), alive)
@@ -1805,6 +1814,22 @@ check.test("a colony that loops is sown over, and what died fades away", functio
   -- A few seconds after it started to repeat, and not at once.
   check.eq({ state.generation, frames > 10 and frames < 40 }, { 0, true })
   check.eq(#state.live > 3, true)
+end)
+
+check.test("a glider still on its way around is no loop", function()
+  local screen = Screen.new(16, 5)
+  local state = life.start(screen)
+  play(life, screen, state, 1)
+  for index in pairs(state.age) do
+    state.age[index] = 0
+  end
+  state.live = { 2, 19, 33, 34, 35 }
+  for _, index in ipairs(state.live) do
+    state.age[index] = 1
+  end
+  -- It moves one cell every four generations, so it is back where it began after 320.
+  play(life, screen, state, 300)
+  check.eq({ state.generation, #state.live }, { 300, 5 })
 end)
 
 -- The Matrix
