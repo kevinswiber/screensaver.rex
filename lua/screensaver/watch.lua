@@ -57,18 +57,6 @@ local function current()
   return not token_file or Token.read(token_file) == token
 end
 
----Stop if a newer watcher has taken over. Until this one looks, it still hears of events, and by its
----own options it could close savers that the new one's leave up.
----@return boolean retired
-local function retired()
-  if current() then
-    return false
-  end
-  say("replaced by a newer watcher")
-  rex.stop(0)
-  return true
-end
-
 local provider, why = Idle.pick(options, rex.exec)
 local state = Policy.new(options.idle_minutes * 60, not options.wake_all)
 -- The session each showing saver is in, by block ID.
@@ -77,6 +65,37 @@ local sessions = {}
 -- where that had it. See `Layout.moved`.
 local follows = options.cover == "panes" and not options.wake_all
 local covers, places = {}, {}
+local viewers
+local pause_unseen = options.pause_unseen and not options.observe_viewers
+if (options.observe_viewers or options.pause_unseen) and options.sessions == "attached" then
+  local signal = pause_unseen and require("screensaver.pause").new(say) or nil
+  viewers = require("screensaver.viewers").new(say, current, signal)
+end
+
+local function forget(block_id)
+  if viewers then
+    viewers.remove(sessions[block_id], block_id)
+  end
+  sessions[block_id], covers[block_id], places[block_id] = nil, nil, nil
+end
+
+---Stop if a newer watcher has taken over. Until this one looks, it still hears of events, and by its
+---own options it could close savers that the new one's leave up.
+---@return boolean retired
+local function retired()
+  if current() then
+    return false
+  end
+  if viewers then
+    -- Nobody would renew or release what this one asked of its savers.
+    for block_id, session_id in pairs(sessions) do
+      viewers.remove(session_id, block_id)
+    end
+  end
+  say("replaced by a newer watcher")
+  rex.stop(0)
+  return true
+end
 
 ---@param session_id string
 ---@param block_id string
@@ -201,12 +220,20 @@ end
 local function wake()
   wake_hosts()
   for block_id, session_id in pairs(sessions) do
+    if viewers then
+      viewers.remove(session_id, block_id)
+    end
     if not Pane.close(session_id, block_id) then
       -- Already gone, and its block_closed isn't coming.
-      sessions[block_id] = nil
+      forget(block_id)
       Policy.closed(state, block_id)
     end
   end
+end
+
+---@return string path A file of its own for a program to be paused by. See pause.lua.
+local function pause_path()
+  return options.state_dir .. "/pause-" .. Token.new()
 end
 
 local function show()
@@ -225,11 +252,14 @@ local function show()
   local covered, shown = 0, 0
   for _, session_id in ipairs(ids) do
     local panes
-    panes, err = Pane.show(session_id, savers, options, false, covers)
+    panes, err = Pane.show(session_id, savers, options, false, covers, viewers and pause_unseen and pause_path or nil)
     local before = shown
     for _, pane in ipairs(panes or {}) do
       track(session_id, pane.block_id)
       covers[pane.block_id] = pane.covers or covers[pane.block_id]
+      if viewers and not pane.already and (pane.pause_file or options.observe_viewers) then
+        viewers.add(session_id, pane.block_id, pane.pause_file)
+      end
       shown = shown + (pane.already and 0 or 1)
     end
     covered = covered + (shown > before and 1 or 0)
@@ -327,8 +357,7 @@ end)
 
 rex.on("block_closed", function(_, event)
   if event.block_id and sessions[event.block_id] and not retired() then
-    sessions[event.block_id] = nil
-    covers[event.block_id], places[event.block_id] = nil, nil
+    forget(event.block_id)
     if Policy.closed(state, event.block_id, event.reason) then
       -- Someone touched one saver, so the person is back for all of them.
       wake()

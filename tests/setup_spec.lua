@@ -435,6 +435,33 @@ check.test("over panes, a program is followed by what a saver does on its way ou
   check.eq({ calls.encoded.leave, calls.encoded.place.focused }, { true, "block:right" })
 end)
 
+check.test("over panes, only a program that can pause is told how it will be asked to", function()
+  reset()
+  setup({ cover = "panes" })
+  split()
+  local Pane, options = require("screensaver.pane"), require("screensaver").options
+  local savers = {
+    { name = "flight", title = "Flight", source = "option", command = { "flight" }, pause_file = true },
+    { name = "clock", title = "Clock", source = "option", command = { "clock" } },
+  }
+  local asked = 0
+  local function pause_path()
+    asked = asked + 1
+    return "/pause-" .. asked
+  end
+  local panes = assert(Pane.show("session:a", savers, options, false, nil, pause_path))
+  local layers = called("session.new_layer")
+  check.eq(layers[1].layout.block.options.env, { SCREENSAVER_PAUSE_FILE = "/pause-1" })
+  check.eq(
+    { panes[1].pause_file, layers[2].layout.block.options.env, panes[2].pause_file, asked },
+    { "/pause-1", nil, nil, 1 }
+  )
+  -- Nor one on another host, or one that a person starts.
+  Pane.show("session:a", { savers[1] }, options, true, nil, pause_path)
+  Pane.show("session:a", { savers[1] }, options)
+  check.eq({ called("session.new_layer")[3].layout.block.options.env, asked }, { nil, 1 })
+end)
+
 check.test("a saver asked for by name goes over every pane", function()
   reset()
   setup({ cover = "panes", saver = "random" })

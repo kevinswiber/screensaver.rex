@@ -36,7 +36,7 @@ local world
 
 ---@param args table What the script is given.
 local function reset(args)
-  world = { handlers = {}, timers = {}, calls = {}, stopped = false, idle = 0, printed = {} }
+  world = { handlers = {}, timers = {}, calls = {}, stopped = false, idle = 0, printed = {}, apps = {} }
   world.window = {
     window_id = "window:1",
     focused_block_id = "block:left",
@@ -108,6 +108,8 @@ local function reset(args)
       world.calls[#world.calls + 1] = { method = method, args = given }
       if method == "session.list" then
         return { sessions = { { session_id = "session:1" } } }
+      elseif method == "client.list" then
+        return { clients = world.apps }
       elseif method == "session.view" then
         return world.view
       elseif method == "session.new_layer" then
@@ -244,6 +246,60 @@ check.test("savers that wake apart are kept over their panes", function()
   check.eq(asked("session.resize_layer", "bounds"), { { 0, 0, 0.3, 1 } })
   world.handlers.session_view_changed({}, { session_id = "session:other" })
   check.eq(#asked("session.resize_layer", "bounds"), 1)
+end)
+
+check.test("each program that can pause is asked to on its own, until it closes or the watcher is replaced", function()
+  local token_file = scratch("mine")
+  reset({
+    token = "mine",
+    token_file = token_file,
+    log = scratch(),
+    options = {
+      idle = "command",
+      idle_command = { "idle" },
+      sessions = "attached",
+      dir = false,
+      state_dir = token_file:match("^(.*)[/\\]"),
+      cover = "panes",
+      wake_all = false,
+      saver = "flight",
+      savers = { flight = { command = { "flight" }, pause_file = true } },
+    },
+  })
+  world.apps = { { kind = "app", session_ids = { "session:1" } } }
+  start("watch")
+  timers()
+  timers()
+  world.idle = 100000
+  timers()
+  local paths = {}
+  for index, layout in ipairs(asked("session.new_layer", "layout")) do
+    paths[index] = layout.block.options.env.SCREENSAVER_PAUSE_FILE
+  end
+  local function asking()
+    local found = {}
+    for index, path in ipairs(paths) do
+      local file = io.open(path, "r")
+      found[index] = file ~= nil
+      if file then
+        file:close()
+      end
+    end
+    return found
+  end
+  check.eq({ #paths, paths[1] ~= paths[2], asking() }, { 2, true, { false, false } })
+  -- The last app leaves, and isn't back by the time the grace period is over.
+  world.apps = {}
+  world.handlers.client_disconnected()
+  timers()
+  timers()
+  check.eq(asking(), { true, true })
+  world.handlers.block_closed({}, TOUCHED)
+  check.eq(asking(), { false, true })
+  -- The new watcher doesn't know of the file, and an event can reach the old one before it looks.
+  Token.write(token_file, "newer")
+  world.handlers.block_closed({}, { block_id = "block:saver2", session_id = "session:1", reason = "exit" })
+  check.eq({ asking(), world.stopped }, { { false, false }, true })
 end)
 
 -- Another host

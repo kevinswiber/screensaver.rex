@@ -42,6 +42,10 @@ M.defaults = {
   idle_platform = false,
   -- Which sessions get a saver on idle: "attached" for the ones a Rex app has open, or "all".
   sessions = "attached",
+  -- Log what the watcher would do when the last app leaves.
+  observe_viewers = false,
+  -- Give local command savers a renewable pause signal.
+  pause_unseen = true,
   -- The other hosts whose sessions get a saver on idle too, by the labels that `rex hosts` lists.
   -- The actions work in any session without this.
   hosts = {},
@@ -161,6 +165,7 @@ function checks.savers(value)
     local ok = saver == false or type(saver) == "string"
     if type(saver) == "table" then
       ok = (is_strings(saver.command) and saver.path == nil) or (type(saver.path) == "string" and saver.command == nil)
+      ok = ok and (saver.pause_file == nil or (saver.command ~= nil and type(saver.pause_file) == "boolean"))
       ok = ok and (saver.title == nil or type(saver.title) == "string")
     end
     if not ok then
@@ -222,6 +227,9 @@ end
 function checks.watch(value)
   return type(value) == "boolean", "true or false"
 end
+
+checks.observe_viewers = checks.watch
+checks.pause_unseen = checks.watch
 
 function checks.rex_cli(value)
   return value == false or (type(value) == "string" and value ~= ""), "the path of the rex CLI, or false"

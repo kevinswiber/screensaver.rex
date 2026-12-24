@@ -100,6 +100,7 @@ end
 ---@field covers? string The pane it was opened over, when it covers just one.
 ---@field focus boolean Whether it has the focus.
 ---@field already? boolean Whether it was showing before.
+---@field pause_file? string The file that asks the program in it to pause.
 
 ---Open savers over a session's active window: one over all of it, or one over each of its panes,
 ---as the `cover` option says. A window that already shows any keeps them, and gets no more, except
@@ -109,9 +110,11 @@ end
 ---@param options ScreensaverOptions
 ---@param remote? boolean Whether the session is on another host.
 ---@param covers? table<string, string> The pane each saver is known to cover. See `Layout.spots`.
+---@param pause_path? fun(): string Names a new file that asks a program to pause, for an idle launch on
+---  this server. Each program that can pause gets its own. See pause.lua.
 ---@return ScreensaverPane[]? panes Every saver in the window, the ones from before first. At least one.
 ---@return string? error Why there are none, or what went wrong with one that was left out.
-function M.show(session_id, savers, options, remote, covers)
+function M.show(session_id, savers, options, remote, covers, pause_path)
   local view, err = rex.call("session.view", { session_id = session_id })
   if not view then
     return nil, err
@@ -139,12 +142,12 @@ function M.show(session_id, savers, options, remote, covers)
 
   -- All of them are ready before any opens, so that a saver that can't run leaves no pane without one.
   local failed ---@type string?
-  local ready = {} ---@type { name: string, run: fun(place: ScreensaverPlace): table }[]
+  local ready = {} ---@type { name: string, pauses: boolean?, run: fun(place: ScreensaverPlace): table }[]
   for _, saver in ipairs(savers) do
     if #ready < #spots then
       local ok, run = pcall(prepare, saver, options, remote)
       if ok then
-        ready[#ready + 1] = { name = saver.name, run = run }
+        ready[#ready + 1] = { name = saver.name, pauses = saver.command and saver.pause_file, run = run }
       else
         failed = tostring(run)
       end
@@ -154,14 +157,19 @@ function M.show(session_id, savers, options, remote, covers)
     spots = {}
   end
   local apart = not options.wake_all
-  local layouts = {}
+  local layouts, pause_files = {}, {}
   for index, spot in ipairs(spots) do
-    local block_options = ready[(index - 1) % #ready + 1].run({
+    local saver = ready[(index - 1) % #ready + 1]
+    local block_options = saver.run({
       session = session_id,
       window = window_id,
       focused = apart and spot.block_id or window.focused_block_id,
       apart = apart or nil,
     })
+    if pause_path and saver.pauses and not remote then
+      pause_files[index] = pause_path()
+      block_options.env = { SCREENSAVER_PAUSE_FILE = pause_files[index] }
+    end
     layouts[index] = rex.layout.block({ flavor = M.FLAVOR, label = Layout.LABEL, options = block_options })
   end
 
@@ -192,6 +200,7 @@ function M.show(session_id, savers, options, remote, covers)
         saver = ready[(index - 1) % #ready + 1].name,
         covers = spot.block_id,
         focus = spot.focus,
+        pause_file = pause_files[index],
       }
     else
       failed = err or "Rex opened no pane"

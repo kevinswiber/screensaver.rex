@@ -107,6 +107,8 @@ rex do screensaver_list --json
 | `savers` | `{}` | More savers by name. See [Adding a saver](#adding-a-saver). |
 | `dir` | `~/.config/rex/screensavers` | A directory whose `*.lua` files are savers. `false` for none. |
 | `sessions` | `"attached"` | Which sessions get a saver on idle: `"attached"` for the ones a Rex app has open, or `"all"`. |
+| `observe_viewers` | `false` | [Log viewer changes](#observing-viewers) for savers this watcher starts on idle. |
+| `pause_unseen` | `true` | [Request a pause](#pausing-a-command-saver) when the last attached app leaves. |
 | `hosts` | `{}` | Other hosts whose sessions get a saver on idle too. See [Sessions on other hosts](#sessions-on-other-hosts). |
 | `key` | `false` | A key that starts the saver, such as `"ctrl+cmd+l"`. |
 | `idle` | `"auto"` | What measures idle time: `"auto"`, `"mac"`, `"windows"`, `"command"`, or `"none"`. |
@@ -148,6 +150,22 @@ opts = { cover = "panes", wake_all = false, wake = { "key", "click" } }
 - A saver and its pane are resized together, whichever one you drag, and the saver closes with its pane. Zooming a pane closes the savers over the ones it hides. This takes the watcher, and doesn't reach other hosts.
 - A saver that is a [program](#any-terminal-program) closes on its own quit keys, and nothing else. On Windows and other hosts, Rex picks the pane that gets the focus then.
 - With `cover = "window"`, this is for each session: the one you touch wakes, and the others stay covered.
+
+### Observing viewers
+
+Set `observe_viewers = true` to see when the watcher would pause and resume a saver. This only writes to `watcher.log`. The saver keeps running. See the [test results](docs/viewer-observer.md).
+
+With `sessions = "attached"`, the watcher follows new idle launches on its own server. It skips manual starts, savers inherited on reload, other servers and `sessions = "all"`. It counts attached Rex apps from every platform per session. A connected app may be hidden. An old connection marked `lost` can still have a size request after the window closes.
+
+The watcher checks membership after connection events and every three seconds while observing. After ten seconds with no apps it checks again and logs `would pause`. A return before that check cancels the timer. A return afterward logs `would resume`. An unavailable count cancels a pending pause. The watcher stops observing a session when its last tracked saver closes or wakes.
+
+### Pausing a command saver
+
+With `sessions = "attached"`, pausing is on by default for commands that declare `pause_file = true` in their saver entry. Set `pause_unseen = false` to disable it. Setting `observe_viewers = true` always selects logging only. Commands without the declaration receive no pause file. Hubble HD needs both the updated Lua registration and a compatible Rust executable. The v0.1.0 executable ignores the signal.
+
+The watcher passes a unique absolute path under the default state directory to each new cooperative local idle command. Use an absolute `state_dir` if you override it. Before requesting a pause, the watcher checks that the same saver block still exists in that session. It refreshes an empty file every three seconds while no apps are attached. On return, uncertainty, or dismissal it releases the signal. The consumer should keep the last frame visible, continue accepting input and resume when the file disappears or reaches eight seconds old. This also recovers if the watcher dies. A log entry confirms a request, not that the program honored it.
+
+Lua savers, manual starts, inherited blocks, other servers and `sessions = "all"` are excluded. A hidden app that stays connected still counts as a viewer. See [the measurements](docs/viewer-observer.md#cooperative-pause).
 
 ### What wakes a saver
 
