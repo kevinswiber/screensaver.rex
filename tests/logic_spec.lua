@@ -1601,6 +1601,17 @@ check.test("only what the active window shows, on this host, is looked at", func
   check.eq(ByHand.blocks(view, "here"), { "block:shell", "block:any", "block:notes" })
   check.eq(ByHand.blocks(view), { "block:shell", "block:far", "block:any", "block:notes" })
   check.eq(ByHand.blocks({}), {})
+
+  -- A zoomed tile hides the other tiles, and floating panes stay in front of it.
+  local window = view.windows[2]
+  window.tiled_zoomed_block_id, window.zoomed_block_id = "block:far", "block:far"
+  check.eq(ByHand.blocks(view), { "block:far", "block:notes" })
+  check.eq(ByHand.blocks(view, "here"), { "block:notes" })
+  -- A zoomed floating pane hides everything else, unless it is a saver's.
+  window.tiled_zoomed_block_id, window.zoomed_block_id = nil, "block:notes"
+  check.eq(ByHand.blocks(view), { "block:notes" })
+  window.zoomed_block_id = "block:saver"
+  check.eq(ByHand.blocks(view), { "block:shell", "block:far", "block:any", "block:notes" })
 end)
 
 check.test("command lines come from /proc, and from ps where there is none", function()

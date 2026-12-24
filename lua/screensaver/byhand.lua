@@ -243,7 +243,8 @@ function M.is_saver(process, options, run_script)
   return false
 end
 
----The blocks on show in a session's active window that aren't savers' own panes.
+---The blocks that can be seen in a session's active window and aren't savers' own panes. A zoomed
+---tile hides the other tiles, and a zoomed floating pane hides everything else.
 ---@param view table As `session.view` returns it.
 ---@param host_id? string This server's. Blocks that run on another host are left out, since
 ---  their processes can't be read from here.
@@ -255,11 +256,18 @@ function M.blocks(view, host_id)
   end
   local found = {}
   for _, window in ipairs(view.windows or {}) do
-    for _, layer in ipairs(window.window_id == view.active_window_id and window.layers or {}) do
+    local active = window.window_id == view.active_window_id
+    local tile, front = window.tiled_zoomed_block_id, window.zoomed_block_id
+    if front == tile or savers[front] then
+      front = nil
+    end
+    for _, layer in ipairs(active and window.layers or {}) do
       for _, block in ipairs(layer.state ~= "minimized" and layer.blocks or {}) do
+        local id = block.block_id
+        local seen = front == nil and not (layer.kind == "tiled" and tile and id ~= tile) or id == front
         local here = not (host_id and block.host_id) or block.host_id == host_id
-        if here and block.block_id and not savers[block.block_id] then
-          found[#found + 1] = block.block_id
+        if seen and here and id and not savers[id] then
+          found[#found + 1] = id
         end
       end
     end
