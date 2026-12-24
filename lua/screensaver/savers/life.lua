@@ -92,7 +92,7 @@ local function advance(state, width, height)
       age[index] = age[index] + 1
       state.fading[index] = nil
       live[#live + 1] = index
-      print = print + index * (index + 7919) % 1000003
+      print = print + state.marks[index]
     elseif count >= SELF then
       age[index] = 0
       state.fading[index] = TRAIL
@@ -123,8 +123,12 @@ return {
     local width, height = screen.columns, screen.rows * 2
     if screen.resized then
       state.age, state.counts, state.fading, state.live = {}, {}, {}, {}
+      -- A large random number for each cell. A colony is known by the sum of its cells' numbers,
+      -- which two different colonies all but never share.
+      state.marks = {}
       for index = 1, width * height do
         state.age[index], state.counts[index] = 0, 0
+        state.marks[index] = math.random(0x7fffffff)
       end
       sow(state, screen)
     elseif state.generation >= state.ends_at then

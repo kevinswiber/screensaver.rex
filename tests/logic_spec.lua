@@ -1164,6 +1164,22 @@ check.test("a colony that loops is sown over, and what died fades away", functio
   check.eq(#state.live > 3, true)
 end)
 
+check.test("a glider still on its way around is no loop", function()
+  local screen = Screen.new(16, 5)
+  local state = life.start(screen)
+  play(life, screen, state, 1)
+  for index in pairs(state.age) do
+    state.age[index] = 0
+  end
+  state.live = { 2, 19, 33, 34, 35 }
+  for _, index in ipairs(state.live) do
+    state.age[index] = 1
+  end
+  -- It moves one cell every four generations, so it is back where it began after 320.
+  play(life, screen, state, 300)
+  check.eq({ state.generation, #state.live }, { 300, 5 })
+end)
+
 -- The Matrix
 
 check.test("glyphs rain in every column, and no drop runs into the one below", function()
