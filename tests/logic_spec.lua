@@ -1104,40 +1104,127 @@ local function apply(window, moved, resized)
   end
 end
 
--- A window as `split_window` has it, with a saver over each pane that has been seen there.
-local function covered_window(part)
+---Put a saver over each pane of a window, and keep them there the way the watcher does.
+---@param window table
+---@param part? number[] The part of each pane to cover.
+---@return table bench
+local function covered_window(window, part)
   local apart = options({ cover = "panes", wake_all = false, bounds = part })
+  local bench = { window = window, covers = {}, holds = {}, savers = {} }
+  for index, spot in ipairs(Layout.spots(window, apart)) do
+    put_saver(window, "block:s" .. index, spot.bounds)
+    bench.savers[index] = window.layers[#window.layers]
+  end
+  -- Look at the window, change what that says, and return it.
+  function bench.look(settled, failing)
+    local moved, resized, dragging = Layout.moved(window, apart, bench.covers, bench.holds, settled)
+    apply(window, failing and {} or moved, resized)
+    for _, saver in ipairs(failing and {} or moved) do
+      if saver.bounds then
+        bench.holds[saver.block_id].seen = saver.bounds
+      else
+        for index = #window.layers, 1, -1 do
+          if window.layers[index].layer_id == saver.layer_id then
+            table.remove(window.layers, index)
+          end
+        end
+      end
+    end
+    return moved, resized, dragging
+  end
+  -- Drag a saver to somewhere, as one event.
+  function bench.drag(index, bounds)
+    bench.savers[index].bounds = bounds
+    return bench.look()
+  end
+  -- Nobody has dragged anything for a while. Then all is still.
+  function bench.rest()
+    bench.look()
+    local moved, resized = bench.look(true)
+    check.eq(resized, {})
+    check.eq({ bench.look() }, { {}, {}, false })
+    check.eq({ bench.look(true) }, { {}, {}, false })
+    return moved
+  end
+  -- Drag one side of a saver, as an index into { left, top, right, bottom }, to one place after another.
+  -- An app goes by where the saver was when that began, whatever has become of it since.
+  function bench.pull(index, side, places, pause)
+    local saver = bench.savers[index]
+    local from, axis = saver.bounds, (side - 1) % 2 + 1
+    for step, at in ipairs(places) do
+      local to = { from[1], from[2], from[3], from[4] }
+      if side > 2 then
+        to[axis + 2] = at - from[axis]
+      else
+        to[axis], to[axis + 2] = at, from[axis] + from[axis + 2] - at
+      end
+      for _, moved in ipairs((bench.drag(index, to))) do
+        check.eq(moved.block_id ~= "block:s" .. index, true, "the saver is left to whoever drags it")
+      end
+      bench.look()
+      if step == pause then
+        bench.rest()
+      end
+    end
+  end
+  -- Where that side of a saver is.
+  function bench.side(index, side)
+    local bounds, axis = bench.savers[index].bounds, (side - 1) % 2 + 1
+    return bounds[axis] + (side > 2 and bounds[axis + 2] or 0)
+  end
+  check.eq({ bench.look() }, { {}, {}, false })
+  return bench
+end
+
+-- `split_window` with a way to change it.
+local function resizable_window()
   local window = split_window()
   local tiled = window.layers[1].layout
   tiled.split.direction, tiled.split.ratio = "horizontal", 0.5
   tiled.split.after.split.direction, tiled.split.after.split.ratio = "vertical", 0.25
   window.layers[2].layer_id = "layer:notes"
-  for index, spot in ipairs(Layout.spots(window, apart)) do
-    put_saver(window, "block:s" .. index, spot.bounds)
-  end
-  local covers, places = {}, {}
-  local function follow()
-    return Layout.moved(window, apart, covers, places)
-  end
-  check.eq({ follow() }, { {}, {} })
-  -- Drag the saver over a pane to somewhere, and say what follows from it.
-  return window, follow, function(index, bounds)
-    window.layers[index + 2].bounds = bounds
-    return follow()
-  end
+  return window
+end
+
+-- Three panes side by side, where moving the border on the right also moves the one on the left.
+local function columns()
+  local window = resizable_window()
+  window.focused_block_id = "block:b"
+  window.layers = {
+    {
+      kind = "tiled",
+      layout = {
+        rect = { 0, 0, 1, 1 },
+        split = {
+          direction = "horizontal",
+          ratio = 0.5,
+          before = {
+            rect = { 0, 0, 0.5, 1 },
+            split = {
+              direction = "horizontal",
+              ratio = 0.5,
+              before = { rect = { 0, 0, 0.25, 1 }, block_id = "block:a" },
+              after = { rect = { 0.25, 0, 0.25, 1 }, block_id = "block:b" },
+            },
+          },
+          after = { rect = { 0.5, 0, 0.5, 1 }, block_id = "block:c" },
+        },
+      },
+    },
+  }
+  return window
 end
 
 check.test("dragging a saver's edge moves the border of the pane under it", function()
-  local _, _, drag = covered_window()
-  local moved, resized = drag(1, { 0, 0, 0.6, 1 })
-  check.eq({ moved, #resized }, { {}, 1 })
-  check.eq(
-    resized[1],
-    { direction = "horizontal", before_block_id = "block:left", after_block_id = "block:high", ratio = 0.6 }
-  )
+  local bench = covered_window(resizable_window())
+  local moved, resized, dragging = bench.drag(1, { 0, 0, 0.6, 1 })
+  check.eq({ moved, dragging }, { {}, true })
+  check.eq(resized, {
+    { direction = "horizontal", before_block_id = "block:left", after_block_id = "block:high", ratio = 0.6 },
+  })
   -- From the other side of the same border, and a corner, which is on two.
-  _, _, drag = covered_window()
-  moved, resized = drag(3, { 0.4, 0.5, 0.6, 0.5 })
+  bench = covered_window(resizable_window())
+  moved, resized = bench.drag(3, { 0.4, 0.5, 0.6, 0.5 })
   check.eq(moved, {})
   check.eq(resized, {
     { direction = "horizontal", before_block_id = "block:left", after_block_id = "block:low", ratio = 0.4 },
@@ -1145,34 +1232,35 @@ check.test("dragging a saver's edge moves the border of the pane under it", func
   })
 end)
 
-check.test("the savers next to one that was dragged follow, and then all is still", function()
-  local window, follow, drag = covered_window()
-  apply(window, drag(1, { 0, 0, 0.6, 1 }))
-  local moved, resized = follow()
+check.test("the savers next to one that was dragged follow at once, and then all is still", function()
+  local bench = covered_window(resizable_window())
+  bench.drag(1, { 0, 0, 0.6, 1 })
+  local moved, resized, dragging = bench.look()
   check.eq({ #moved, moved[1].bounds, moved[2].bounds }, { 2, { 0.6, 0, 0.4, 0.25 }, { 0.6, 0.25, 0.4, 0.75 } })
-  check.eq(resized, {})
-  apply(window, moved, resized)
-  check.eq({ follow() }, { {}, {} })
+  check.eq({ resized, dragging }, { {}, false })
+  check.eq(bench.rest(), {})
   -- The pane under it can still be dragged itself.
-  window.layers[1].layout.split.ratio = 0.3
-  apply(window, {}, {})
-  moved, resized = follow()
+  bench.window.layers[1].layout.split.ratio = 0.3
+  apply(bench.window, {}, {})
+  moved, resized = bench.look()
   check.eq({ #moved, moved[1].bounds, resized }, { 3, { 0, 0, 0.3, 1 }, {} })
 end)
 
-check.test("a tile's saver goes back when there is no border to move", function()
+check.test("a tile's saver goes back when there is no border to move, once it is let go", function()
   for name, bounds in pairs({
     ["the window's edge"] = { 0, 0.2, 0.5, 0.8 },
     ["its header"] = { 0.2, 0, 0.5, 1 },
   }) do
-    local _, _, drag = covered_window()
-    local moved, resized = drag(1, bounds)
-    check.eq({ #moved, moved[1].bounds, resized }, { 1, { 0, 0, 0.5, 1 }, {} }, name)
+    local bench = covered_window(resizable_window())
+    check.eq({ bench.drag(1, bounds) }, { {}, {}, true }, name)
+    check.eq({ bench.look() }, { {}, {}, false }, name)
+    local moved = bench.rest()
+    check.eq({ #moved, moved[1].bounds }, { 1, { 0, 0, 0.5, 1 } }, name)
   end
   -- Nor can a border reach the other end of its split.
-  local _, _, drag = covered_window()
-  local moved, resized = drag(1, { 0, 0, 0.99, 1 })
-  check.eq({ moved[1].bounds, resized[1].ratio }, { { 0, 0, 0.95, 1 }, 0.95 })
+  local bench = covered_window(resizable_window())
+  local _, resized = bench.drag(1, { 0, 0, 0.99, 1 })
+  check.eq({ resized[1].ratio, bench.rest()[1].bounds }, { 0.95, { 0, 0, 0.95, 1 } })
 end)
 
 check.test("a floating pane goes wherever its saver is dragged", function()
@@ -1181,62 +1269,173 @@ check.test("a floating pane goes wherever its saver is dragged", function()
     edge = { 0.25, 0.25, 0.7, 0.5 },
     corner = { 0.1, 0.1, 0.65, 0.65 },
   }) do
-    local window, follow, drag = covered_window()
-    local moved, resized = drag(4, bounds)
+    local bench = covered_window(resizable_window())
+    local moved, resized = bench.drag(4, bounds)
     for index, value in ipairs(resized[1].bounds) do
       resized[1].bounds[index] = math.floor(value * 1000 + 0.5) / 1000
     end
     check.eq({ moved, resized }, { {}, { { layer_id = "layer:notes", bounds = bounds } } }, name)
-    apply(window, moved, resized)
-    check.eq({ follow() }, { {}, {} }, name)
+    check.eq(bench.rest(), {}, name)
   end
 end)
 
-check.test("nobody dragged a saver over a zoomed pane, or one that was never seen in place", function()
-  local window, follow, drag = covered_window()
-  window.tiled_zoomed_block_id = "block:left"
-  follow()
-  window.layers[3].bounds = { 0, 0, 1, 1 }
-  follow()
-  local moved, resized = drag(1, { 0, 0, 0.6, 1 })
-  check.eq({ moved[1].bounds, resized }, { { 0, 0, 1, 1 }, {} })
-  window = split_window()
+check.test("nobody dragged a saver over a zoomed pane, or one that was never seen before", function()
+  local bench = covered_window(resizable_window())
+  bench.window.tiled_zoomed_block_id = "block:left"
+  bench.look()
+  check.eq(bench.savers[1].bounds, { 0, 0, 1, 1 })
+  local _, resized = bench.drag(1, { 0, 0, 0.6, 1 })
+  check.eq({ resized, bench.rest()[1].bounds }, { {}, { 0, 0, 1, 1 } })
+  check.eq(options({}).bounds, { 0, 0, 1, 1 })
+  local window = split_window()
   put_saver(window, "block:s1", { 0, 0, 0.6, 1 })
   local apart = options({ cover = "panes", wake_all = false })
+  local moved
   moved, resized = Layout.moved(window, apart, { ["block:s1"] = "block:left" }, {})
   check.eq({ moved[1].bounds, resized }, { { 0, 0, 0.5, 1 }, {} })
 end)
 
-check.test("a dragged edge stays where it was dropped, whatever part of a pane a saver covers", function()
-  -- The saver, and the edge as an index into { left, top, right, bottom }.
-  local edges = { { 1, 3 }, { 2, 1 }, { 2, 4 }, { 3, 2 }, { 4, 1 }, { 4, 4 } }
-  for _, part in ipairs({ { 0, 0, 1, 1 }, { 0.1, 0.1, 0.8, 0.8 }, { 0.25, 0, 0.5, 1 }, { 0, 0.5, 1, 0.5 } }) do
-    for _, edge in ipairs(edges) do
-      for _, by in ipairs({ -0.08, -0.03, 0.03, 0.08 }) do
-        local window, follow, drag = covered_window(part)
-        local index, side = edge[1], edge[2]
-        local from = window.layers[index + 2].bounds
-        local axis = (side - 1) % 2 + 1
-        local at = from[axis] + (side > 2 and from[axis + 2] or 0) + by
-        local to = { from[1], from[2], from[3], from[4] }
-        if side > 2 then
-          to[axis + 2] = at - from[axis]
-        else
-          to[axis], to[axis + 2] = at, from[axis] + from[axis + 2] - at
+check.test("a dragged edge stays where it was dropped, however the drag went", function()
+  -- Each window, and the edges of its savers that are on a border or a floating pane.
+  local cases = {
+    { resizable_window, { { 1, 3 }, { 2, 1 }, { 2, 4 }, { 3, 2 }, { 4, 1 }, { 4, 4 } } },
+    { columns, { { 1, 3 }, { 2, 1 }, { 2, 3 }, { 3, 1 } } },
+  }
+  local function ratios(node, found)
+    if node.split then
+      found[#found + 1] = node.split.ratio
+      ratios(node.split.before, found)
+      ratios(node.split.after, found)
+    end
+    return found
+  end
+  for number, case in ipairs(cases) do
+    for _, part in ipairs({ { 0, 0, 1, 1 }, { 0.1, 0.1, 0.8, 0.8 }, { 0.25, 0, 0.5, 1 }, { 0, 0.5, 1, 0.5 } }) do
+      for _, edge in ipairs(case[2]) do
+        for _, by in ipairs({ -0.08, -0.03, 0.03, 0.08 }) do
+          -- Without a stop, and with one after each step, where the saver goes back over its pane. The
+          -- last step is there twice, since letting go can say again where the saver was.
+          for pause = 0, 4 do
+            local index, side = edge[1], edge[2]
+            local bench = covered_window(case[1](), part)
+            local before, start = ratios(bench.window.layers[1].layout, {}), bench.side(index, side)
+            local at = start + by
+            bench.pull(index, side, { start + by / 4, start + by / 2, at, at }, pause)
+            bench.rest()
+            local what = string.format(
+              "window %d, %s, saver %d, edge %d, by %g, pause %d",
+              number,
+              table.concat(part, " "),
+              index,
+              side,
+              by,
+              pause
+            )
+            check.eq(math.abs(bench.side(index, side) - at) < 0.002, true, what .. ": " .. bench.side(index, side))
+            local changed = 0
+            for split, ratio in ipairs(ratios(bench.window.layers[1].layout, {})) do
+              changed = changed + (math.abs(ratio - before[split]) > 0.0001 and 1 or 0)
+            end
+            check.eq(changed, number == 1 and index == 4 and 0 or 1, what .. ": one border moves")
+          end
         end
-        apply(window, drag(index, to))
-        local is = window.layers[index + 2].bounds
-        local got = side > 2 and is[axis] + is[axis + 2] or is[axis]
-        local what = table.concat(part, " ") .. ", saver " .. index .. ", edge " .. side .. ", by " .. by
-        check.eq(math.abs(got - at) < 0.001, true, what .. ", at " .. at .. ", got " .. got)
-        -- The others catch up, and then nothing moves again.
-        local moved, resized = follow()
-        check.eq(resized, {}, what)
-        apply(window, moved, resized)
-        check.eq({ follow() }, { {}, {} }, what)
       end
     end
   end
+end)
+
+check.test("a drag by the header isn't taken for more of an earlier one by an edge", function()
+  -- Covering a part of its pane, a saver is moved once its edge is let go. Back past where it began:
+  for _, steps in ipairs({ { 0.375, 0.36, 0.3 }, { 0.39, 0.375, 0.3 } }) do
+    local bench = covered_window(resizable_window(), { 0.25, 0, 0.5, 1 })
+    bench.pull(4, 3, { 0.65, 0.7 })
+    bench.rest()
+    local from = bench.savers[4].bounds
+    for _, left in ipairs(steps) do
+      bench.drag(4, { left, from[2], from[3], from[4] })
+      bench.look()
+    end
+    bench.rest()
+    local bounds = bench.savers[4].bounds
+    check.eq(
+      math.abs(bounds[1] - 0.3) < 0.002 and math.abs(bounds[3] - from[3]) < 0.002,
+      true,
+      "at " .. bounds[1] .. ", " .. bounds[3] .. " wide"
+    )
+  end
+end)
+
+check.test("an edge that is dragged back after a pause is still that edge", function()
+  -- Both ends of the middle saver are then as far from where it was put, as if it had been moved.
+  local bench = covered_window(columns())
+  bench.pull(2, 3, { 0.6, 0.55 }, 1)
+  bench.rest()
+  check.eq(math.abs(bench.side(2, 3) - 0.55) < 0.002, true, "at " .. bench.side(2, 3))
+end)
+
+check.test("a tile's header isn't taken for the other edge of an earlier drag", function()
+  local bench = covered_window(columns())
+  bench.pull(2, 3, { 0.55, 0.6 })
+  bench.rest()
+  local there = bench.savers[2].bounds
+  local _, resized = bench.drag(2, { 0.2, there[2], there[3], there[4] })
+  check.eq(resized, {})
+  check.eq({ select(2, bench.drag(2, { 0.1, there[2], there[3], there[4] })) }, { {}, true })
+  check.eq(bench.rest()[1].bounds, there)
+end)
+
+check.test("no drag is taken for more of an earlier one, once something else has moved the pane", function()
+  local bench = covered_window(columns(), { 0.1, 0, 0.8, 1 })
+  bench.pull(2, 3, { 0.52, 0.55 })
+  bench.rest()
+  check.eq(bench.holds["block:s2"].put, true)
+  bench.window.layers[1].layout.split.ratio = 0.7
+  apply(bench.window, {}, {})
+  bench.look()
+  check.eq(bench.holds["block:s2"].put, nil)
+end)
+
+check.test("a drag that is slow along one axis still gets there", function()
+  local bench = covered_window(resizable_window())
+  -- The corner that the low pane has in common with the two others.
+  for step = 1, 200 do
+    local left, top = 0.5 - step * 0.0004, 0.25 + step * 0.002
+    bench.drag(3, { left, top, 1 - left, 1 - top })
+  end
+  bench.rest()
+  check.eq(math.abs(bench.side(3, 1) - 0.42) < 0.002, true, "left is " .. bench.side(3, 1))
+  check.eq(math.abs(bench.side(3, 2) - 0.65) < 0.002, true, "top is " .. bench.side(3, 2))
+end)
+
+check.test("a saver that couldn't be moved is not taken for one that was dragged", function()
+  local bench = covered_window(resizable_window())
+  bench.window.layers[1].layout.split.ratio = 0.65
+  apply(bench.window, {}, {})
+  local moved, resized = bench.look(false, true)
+  check.eq({ #moved, resized }, { 3, {} })
+  moved, resized = bench.look()
+  check.eq({ #moved, moved[1].bounds, resized }, { 3, { 0, 0, 0.65, 1 }, {} })
+  check.eq(bench.window.layers[1].layout.split.ratio, 0.65)
+end)
+
+check.test("nor is one whose layer was resized while there was more in it", function()
+  local bench = covered_window(resizable_window())
+  local layer = bench.savers[1]
+  local alone, layout = layer.blocks, layer.layout
+  layer.blocks = { alone[1], { block_id = "block:beside" } }
+  layer.layout = {
+    rect = { 0, 0, 0.5, 1 },
+    split = {
+      before = { rect = { 0, 0, 0.25, 1 }, block_id = "block:s1" },
+      after = { rect = { 0.25, 0, 0.25, 1 }, block_id = "block:beside" },
+    },
+  }
+  bench.look()
+  layer.bounds = { 0, 0, 0.7, 1 }
+  check.eq({ select(2, bench.look()) }, { {}, false })
+  layer.blocks, layer.layout = alone, layout
+  local moved, resized = bench.look()
+  check.eq({ moved[1].bounds, resized }, { { 0, 0, 0.5, 1 }, {} })
 end)
 
 check.test("a zoomed saver changes nothing for the others", function()

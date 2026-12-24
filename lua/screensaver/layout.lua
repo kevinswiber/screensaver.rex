@@ -66,6 +66,7 @@ end
 ---@field bounds number[] Where a saver goes, as { x, y, width, height } fractions of the window.
 ---@field focus boolean Whether the saver here gets the focus.
 ---@field block_id? string The pane that the saver covers, where it covers just one.
+---@field layer_id? string The floating layer that pane is in. Nil for a tile.
 
 -- How far apart two fractions of a window can be and still be the same one, for what they lose on
 -- their way through Rex.
@@ -160,6 +161,7 @@ local function panes_in(window, bounds, opening)
       add_panes(spots, layer.layout, bounds, focused, savers)
       for index = before + 1, #spots do
         layers[spots[index]] = layer
+        spots[index].layer_id = layer.kind ~= "tiled" and layer.layer_id or nil
       end
     end
   end
@@ -273,16 +275,81 @@ end
 ---@field layer_id? string
 ---@field bounds? number[]
 
+---Which end of a saver someone moved, along one axis.
+---@param from number[] Where the saver was.
+---@param to number[] Where it is.
+---@param axis integer 1 for across, 2 for down.
+---@return "near"|"far"|"both"|nil moved
+---@return boolean? alone Whether the other end is right where it was.
+local function moved_end(from, to, axis)
+  local near = to[axis] - from[axis]
+  local far = near + to[axis + 2] - from[axis + 2]
+  if math.abs(near) <= CLOSE and math.abs(far) <= CLOSE then
+    return nil
+  elseif math.abs(near - far) <= CLOSE / 2 then
+    return "both"
+  elseif math.abs(far) > math.abs(near) then
+    return "far", math.abs(near) <= CLOSE
+  end
+  return "near", math.abs(far) <= CLOSE
+end
+
+---@class ScreensaverHold What is known of a saver that is kept over a pane.
+---@field seen number[] Where it was when last looked at, or was put since. It is anywhere else only
+---  when someone dragged it.
+---@field from? number[] Where it was when the last drag of it began.
+---@field ends? table<integer, "near"|"far"|"both"> The ends that this drag has moved, by axis.
+---@field loose? boolean Whether it was dragged, and is left where it is until that seems to be over.
+---@field put? boolean Whether it was put back over its pane since that drag, which may go on.
+
+---Take note of a saver that someone may have dragged.
+---@param hold ScreensaverHold
+---@param to number[] Where the saver is.
+---@param floating? boolean Whether it's over a floating pane, which can be moved by the header.
+---@return table<integer, "near"|"far"|"both"> ends The ends that were moved, by axis.
+local function dragged(hold, to, floating)
+  local ends, resumed = {}, false
+  for axis = 1, 2 do
+    local moved = moved_end(hold.seen, to, axis)
+    if moved and hold.put and not (moved == "both" and floating) then
+      -- Whatever moves a pane goes by where it was when the drag began. So when a drag goes on after
+      -- the saver was put back, the end that nobody touched jumps back as well. A floating pane whose
+      -- ends moved alike is being moved by the header, which is a drag of its own.
+      local since, alone = moved_end(hold.from, to, axis)
+      if alone and since == hold.ends[axis] then
+        moved, resumed = since, true
+      end
+    end
+    ends[axis] = moved
+  end
+  if next(ends) then
+    if not hold.loose and not resumed then
+      hold.from, hold.ends = hold.seen, {}
+    end
+    for axis, moved in pairs(ends) do
+      hold.ends[axis] = moved
+    end
+    hold.loose, hold.put = true, nil
+  end
+  -- An axis that has hardly moved is left as it was, or a slow drag would never add up to anything.
+  local seen = { hold.seen[1], hold.seen[2], hold.seen[3], hold.seen[4] }
+  for axis in pairs(ends) do
+    seen[axis], seen[axis + 2] = to[axis], to[axis + 2]
+  end
+  hold.seen = seen
+  return ends
+end
+
 ---Have a pane follow the saver over it, which someone has dragged by an edge, a corner, or its header.
+---It can't always: a tile has no border at the edge of the window, and can't be moved elsewhere.
 ---@param layer table The pane's layer.
 ---@param block_id string The pane.
----@param from number[] Where the saver was, over the pane.
+---@param from number[] Where the saver belongs, over the pane as it is now.
 ---@param to number[] Where the saver is.
+---@param ends table<integer, "near"|"far"|"both"> The ends that were moved, by axis.
 ---@param part number[] The part of the pane that the saver covers.
 ---@param resized ScreensaverResize[] Added to.
----@return number[] bounds Where the saver goes now. A pane can't always go where its saver was
----  dragged to: a tile has no border at the edge of the window, and can't be moved elsewhere.
-local function drag(layer, block_id, from, to, part, resized)
+local function drag(layer, block_id, from, to, ends, part, resized)
   local path = path_to(layer.layout, block_id) or {}
   local floating = layer.kind ~= "tiled"
   local whole = layer.layout.rect
@@ -291,20 +358,12 @@ local function drag(layer, block_id, from, to, part, resized)
     local last = path[#path]
     rect = last.node.split[last.side].rect
   end
-  rect = { rect[1], rect[2], rect[3], rect[4] }
   for axis, direction in ipairs({ "horizontal", "vertical" }) do
-    local size = axis + 2
-    local low = to[axis] - from[axis]
-    local high = low + to[size] - from[size]
-    if math.abs(low - high) <= CLOSE then
-      -- As large as before, so if anything it was moved.
-      if floating and math.abs(low) > CLOSE then
-        local start = math.max(0, math.min(1 - frame[size], frame[axis] + low))
-        rect[axis] = rect[axis] + start - frame[axis]
-        frame[axis] = start
-      end
-    else
-      local far = math.abs(high) > math.abs(low)
+    local size, moved = axis + 2, ends[axis]
+    if moved == "both" and floating then
+      frame[axis] = math.max(0, math.min(1 - frame[size], frame[axis] + to[axis] - from[axis]))
+    elseif moved == "near" or moved == "far" then
+      local far = moved == "far"
       -- What the edge belongs to: the innermost split with the pane on that side of its border, or
       -- else the layer itself.
       local border
@@ -319,19 +378,16 @@ local function drag(layer, block_id, from, to, part, resized)
         local first, last = space[axis], space[axis] + space[size]
         local most = border and space[size] * (1 - LEAST) or (far and 1 - first or last)
         local least = border and space[size] * LEAST or math.min(LEAST, most)
+        -- How much of that side is between its other end and the pane, or is the pane. That stays.
         local held, length
         if far then
-          local extent = rect[axis] + rect[size] - first
-          held = (rect[axis] - first) / extent
+          held = (rect[axis] - first) / (rect[axis] + rect[size] - first)
           length = (to[axis] + to[size] - first) / (held + (part[axis] + part[size]) * (1 - held))
-          length = math.max(least, math.min(most, length))
-          rect[axis], rect[size] = first + held * length, (1 - held) * length
         else
           held = rect[size] / (last - rect[axis])
           length = (last - to[axis]) / (1 - part[axis] * held)
-          length = math.max(least, math.min(most, length))
-          rect[axis], rect[size] = last - length, held * length
         end
+        length = math.max(least, math.min(most, length))
         if border then
           resized[#resized + 1] = {
             direction = direction,
@@ -348,7 +404,6 @@ local function drag(layer, block_id, from, to, part, resized)
   if floating and not same(frame, whole) then
     resized[#resized + 1] = { layer_id = layer.layer_id, bounds = frame }
   end
-  return cover(rect, part)
 end
 
 ---What has become of a window's savers since they opened, for savers that wake apart, since people
@@ -356,31 +411,55 @@ end
 ---@param window table One of the windows in what `session.view` returns.
 ---@param options ScreensaverOptions
 ---@param covers table<string, string> The pane each saver is known to cover. See `match`.
----@param places table<string, number[]> Where each saver's pane last had it, by the saver's block.
----  Kept up here. It tells a saver that was dragged from one whose pane was.
+---@param holds table<string, ScreensaverHold> What is known of each saver, by its block. Kept up here,
+---  but for `seen` when a saver is moved, which is up to whoever moves it.
+---@param settled? boolean Whether nobody has dragged a saver for a while, so that the ones that were
+---  can go back over their panes. Before that they would be pulled out from under the pointer.
 ---@return { block_id: string, layer_id: string, bounds?: number[] }[] moved The savers to move, or
 ---  with no bounds to close, since their pane can't be seen any more.
 ---@return ScreensaverResize[] resized What to do first, to the panes whose savers were dragged.
-function M.moved(window, options, covers, places)
-  local savers, moved, resized = savers_in(window), {}, {}
+---@return boolean dragging Whether someone dragged a saver since the last look.
+function M.moved(window, options, covers, holds, settled)
+  local savers, moved, resized, dragging = savers_in(window), {}, {}, false
   local spots, layers = panes_in(window, options.bounds)
   local over = match(spots, savers, covers)
   for _, saver in ipairs(savers) do
     local id, spot = saver.block_id, over[saver.block_id]
-    local bounds = spot and spot.bounds
-    if spot and saver.alone then
-      local place = places[id]
-      if layers[spot] and place and same(place, bounds) and not same(bounds, saver.bounds) then
-        bounds = drag(layers[spot], spot.block_id, bounds, saver.bounds, options.bounds, resized)
+    if not spot then
+      holds[id] = nil
+      if covers[id] then
+        moved[#moved + 1] = { block_id = id, layer_id = saver.layer_id }
       end
-      places[id] = bounds
-    end
-    local astray = spot and saver.alone and not same(bounds, saver.bounds)
-    if covers[id] and (astray or not spot) then
-      moved[#moved + 1] = { block_id = id, layer_id = saver.layer_id, bounds = bounds }
+    elseif not saver.alone then
+      -- Its layer has more in it, so what happens to that says nothing about the saver.
+      holds[id] = nil
+    else
+      local hold = holds[id]
+      if not hold then
+        hold = { seen = saver.bounds }
+        holds[id] = hold
+      end
+      local ends = dragged(hold, saver.bounds, layers[spot] and layers[spot].kind ~= "tiled")
+      if next(ends) then
+        dragging = true
+        if layers[spot] then
+          drag(layers[spot], spot.block_id, spot.bounds, saver.bounds, ends, options.bounds, resized)
+        end
+      elseif settled or not hold.loose then
+        local astray = not same(spot.bounds, saver.bounds)
+        if hold.loose then
+          hold.loose, hold.put = nil, astray
+        elseif astray then
+          -- The pane was moved, and that ends whatever drag there was.
+          hold.put = nil
+        end
+        if astray then
+          moved[#moved + 1] = { block_id = id, layer_id = saver.layer_id, bounds = spot.bounds }
+        end
+      end
     end
   end
-  return moved, resized
+  return moved, resized, dragging
 end
 
 return M

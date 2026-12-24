@@ -120,7 +120,7 @@ nth() {
 }
 places() {
   rex_ api call -s "$session" session.view |
-    jq -c '[.windows[].layers[] | select(.blocks[]?.label == "Screensaver") | .bounds]'
+    jq -c '[.windows[].layers[] | select(.blocks[]?.label == "Screensaver") | .bounds] | sort'
 }
 # touch_there BLOCK: press a key in a saver on the other host, once it reads the keyboard.
 touch_there() {
@@ -179,11 +179,11 @@ low=$(rex_ api call -s "$session" session.view | jq -r '.windows[].layers[0].blo
 rex_ api call -s "$session" block.close "{\"block_id\": \"$low\"}" >/dev/null
 until_count 2
 i=0
-until [ "$(places)" = "[[0.5,0,0.5,1],[0,0,0.5,1]]" ] || [ $i -ge 25 ]; do
+until [ "$(places)" = "[[0,0,0.5,1],[0.5,0,0.5,1]]" ] || [ $i -ge 25 ]; do
   sleep 0.2
   i=$((i + 1))
 done
-expect "a pane that closes takes its saver, and the one beside it grows" "$(places)" "[[0.5,0,0.5,1],[0,0,0.5,1]]"
+expect "a pane that closes takes its saver, and the one beside it grows" "$(places)" "[[0,0,0.5,1],[0.5,0,0.5,1]]"
 
 # Dragging a saver's edge reaches Rex as a change to its layer. The pane under it follows, so the
 # border moves, and then so does the saver on the other side of it.
@@ -203,7 +203,7 @@ drag() {
 }
 focus_before=$(focused)
 layer_right=$(rex_ api call -s "$session" session.view | jq -r '
-  .windows[].layers[] | select(.blocks[]?.label == "Screensaver") | .layer_id' | head -n 1)
+  .windows[].layers[] | select(.blocks[]?.label == "Screensaver" and .bounds[0] == 0.5) | .layer_id')
 here
 for bounds in "[0.45, 0, 0.55, 1]" "[0.4, 0, 0.6, 1]" "[0.3, 0, 0.7, 1]" "[0.25, 0, 0.75, 1]"; do
   drag "$layer_right" "$bounds"
@@ -211,11 +211,11 @@ done
 until_tiles "[[0,0,250,1000],[250,0,750,1000]]"
 expect "dragging a saver's edge moves the pane's border" "$(tiles)" "[[0,0,250,1000],[250,0,750,1000]]"
 sleep 1
-expect "and the savers stay over their panes" "$(places)" "[[0.25,0,0.75,1],[0,0,0.25,1]]"
+expect "and the savers stay over their panes" "$(places)" "[[0,0,0.25,1],[0.25,0,0.75,1]]"
 drag "$layer_right" "[0.1, 0, 0.75, 1]"
 sleep 2
 expect "one that is dragged by its header goes back" "$(places) $(tiles)" \
-  "[[0.25,0,0.75,1],[0,0,0.25,1]] [[0,0,250,1000],[250,0,750,1000]]"
+  "[[0,0,0.25,1],[0.25,0,0.75,1]] [[0,0,250,1000],[250,0,750,1000]]"
 expect "with the focus where it was" "$(focused)" "$focus_before"
 drag "$layer_right" "[0.5, 0, 0.5, 1]"
 until_tiles "[[0,0,500,1000],[500,0,500,1000]]"
@@ -260,12 +260,33 @@ away
 until_count 3
 sleep 2
 expect "its saver goes where it is without the zoom, and the rest get theirs" \
-  "$(places)" "[[0,0,0.5,1],[0.5,0,0.5,1],[0.25,0.25,0.5,0.5]]"
+  "$(places)" "[[0,0,0.5,1],[0.25,0.25,0.5,0.5],[0.5,0,0.5,1]]"
 over_float=$(focused)
+# The window's layers from back to front, without the tiles: f for the floating pane, l and r for the
+# savers over the tiles, and s for the one over the floating pane.
+stack() {
+  rex_ api call -s "$session" session.view | jq -r --arg float "$float" '
+    [.windows[].layers[1:][] | if .blocks[0].block_id == $float then "f"
+      else {"0": "l", "0.5": "r", "0.25": "s"}[.bounds[0] | tostring] end] | join("")'
+}
+expect "each saver is right in front of its pane" "$(stack)" "lrfs"
 until_screen "$over_float" VIDEO
 sleep 1
 rex_ send -s "$session" -b "$over_float" x >/dev/null
 until_count 2
-expect "and gives it back the focus" "$(saver_count) $(focused)" "2 $float"
+expect "and gives it back the focus, in front of the savers over the tiles" \
+  "$(saver_count) $(focused) $(stack)" "2 $float lrf"
+here
+act screensaver_start name=pulse >/dev/null
+until_count 3
+over_left=$(rex_ api call -s "$session" session.view | jq -r '
+  .windows[].layers[] | select(.blocks[]?.label == "Screensaver" and .bounds[0] == 0) | .blocks[0].block_id')
+until_screen "$over_left" VIDEO
+sleep 1
+rex_ send -s "$session" -b "$over_left" x >/dev/null
+until_count 2
+act screensaver_start name=pulse >/dev/null
+until_count 3
+expect "a tile's saver that opens later doesn't go over the floating pane's" "$(stack)" "lrfs"
 
 finish panes

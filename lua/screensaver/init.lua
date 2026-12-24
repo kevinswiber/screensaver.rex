@@ -115,9 +115,10 @@ end
 ---Start a saver over the session's active window, or one over each of its panes.
 ---@param ctx RexContext
 ---@param name? string The saver, or the one the `saver` option picks.
----@return { saver?: string, block_id: string, already?: boolean, panes?: table[] } started The saver
----  with the focus, and with `cover = "panes"` all of them. One that was up before has no name there,
----  since nothing says which it is. Over a window, `saver` is then the one that would have started.
+---@return { saver?: string, block_id: string, already?: boolean, panes?: table[], warning?: string } started
+---  The saver with the focus, and with `cover = "panes"` all of them, and what went wrong with the
+---  others. One that was up before has no name there, since nothing says which it is. Over a window,
+---  `saver` is then the one that would have started.
 local function start(ctx, name)
   -- Set when the session is on another host. This runs here all the same, and the app passes the
   -- calls on.
@@ -155,6 +156,7 @@ local function start(ctx, name)
     block_id = main.block_id,
     already = main.already,
     panes = M.options.cover == "panes" and all or nil,
+    warning = err,
   }
 end
 

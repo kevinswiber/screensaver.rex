@@ -147,7 +147,7 @@ opts = { cover = "panes", wake_all = false, wake = { "key", "click" } }
 - Leave `"move"` out of `wake`, as above, or the pointer closes every saver it crosses.
 - Input anywhere else, in another pane or another app, leaves the savers up. **Stop Screensaver** closes them all.
 - Going idle again covers the panes that are bare, from a new shuffle, so a saver that is still up can turn up twice. Idle time is for the whole machine, so a pane you aren't using stays bare while you work in another.
-- A saver and its pane are resized together, whichever one you drag, and the saver closes with its pane. Zooming a pane closes the savers over the ones it hides. This takes the watcher, and doesn't reach other hosts.
+- A saver and its pane are resized together, whichever one you drag, and the saver closes with its pane. Where the pane can't follow, as at the edge of the window, the saver goes back once you let go. Zooming a pane closes the savers over the ones it hides. This takes the watcher, and doesn't reach other hosts.
 - A saver that is a [program](#any-terminal-program) closes on its own quit keys, and nothing else. On Windows and other hosts, Rex picks the pane that gets the focus then.
 - With `cover = "window"`, this is for each session: the one you touch wakes, and the others stay covered.
 

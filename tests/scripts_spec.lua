@@ -108,9 +108,21 @@ local function reset(args)
       world.calls[#world.calls + 1] = { method = method, args = given }
       if method == "session.list" then
         return { sessions = { { session_id = "session:1" } } }
+      elseif method == "session.resize_layer" then
+        if world.stuck then
+          return nil, "conflict"
+        end
+        for _, layer in ipairs(world.window.layers) do
+          if layer.layer_id == given.layer_id then
+            layer.bounds = given.bounds
+          end
+        end
       elseif method == "client.list" then
         return { clients = world.apps }
       elseif method == "session.view" then
+        if world.unseen then
+          return nil, "unavailable"
+        end
         return world.view
       elseif method == "session.new_layer" then
         local id = "block:saver" .. #world.window.layers
@@ -246,6 +258,75 @@ check.test("savers that wake apart are kept over their panes", function()
   check.eq(asked("session.resize_layer", "bounds"), { { 0, 0, 0.3, 1 } })
   world.handlers.session_view_changed({}, { session_id = "session:other" })
   check.eq(#asked("session.resize_layer", "bounds"), 1)
+end)
+
+check.test("a dragged saver takes its pane along, and is put back over it once that is over", function()
+  watch({ cover = "panes", wake_all = false })
+  local tiled, dragged = world.window.layers[1].layout, world.window.layers[2]
+  local function viewed()
+    world.handlers.session_view_changed({}, { session_id = "session:1" })
+  end
+  local function drag(bounds)
+    dragged.bounds = bounds
+    viewed()
+  end
+  -- By its header, which a tile can't follow, and then by an edge.
+  drag({ 0.1, 0, 0.5, 1 })
+  drag({ 0, 0, 0.5, 1 })
+  drag({ 0, 0, 0.6, 1 })
+  check.eq(asked("session.resize_pane", "ratio"), { 0.6 })
+  tiled.split.before.rect, tiled.split.after.rect = { 0, 0, 0.58, 1 }, { 0.58, 0, 0.42, 1 }
+  viewed()
+  -- Its neighbor goes along at once.
+  check.eq(asked("session.resize_layer", "layer_id"), { "layer:block:saver2" })
+  world.calls = {}
+  timers()
+  check.eq({ asked("session.resize_layer", "layer_id"), asked("session.resize_layer", "bounds") }, {
+    { "layer:block:saver1" },
+    { { 0, 0, 0.58, 1 } },
+  })
+  -- Neither that nor the neighbor's move was a person's.
+  viewed()
+  timers()
+  check.eq(asked("session.resize_pane", "ratio"), {})
+end)
+
+check.test("a dragged saver is put back even when the session couldn't be looked at just then", function()
+  local function dragged_by_header()
+    watch({ cover = "panes", wake_all = false })
+    world.window.layers[2].bounds = { 0.1, 0, 0.5, 1 }
+    world.handlers.session_view_changed({}, { session_id = "session:1" })
+    world.unseen = true
+    timers()
+  end
+  dragged_by_header()
+  world.unseen = false
+  timers()
+  check.eq(asked("session.resize_layer", "bounds"), { { 0, 0, 0.5, 1 } })
+  -- It doesn't look forever for a session that may be gone, but the next change there sets it right.
+  dragged_by_header()
+  for _ = 1, 10 do
+    timers()
+  end
+  world.unseen = false
+  timers()
+  check.eq(asked("session.resize_layer", "bounds"), {})
+  world.handlers.session_view_changed({}, { session_id = "session:1" })
+  check.eq(asked("session.resize_layer", "bounds"), { { 0, 0, 0.5, 1 } })
+end)
+
+check.test("a saver that couldn't be moved leaves its pane as it is", function()
+  watch({ cover = "panes", wake_all = false })
+  local split = world.window.layers[1].layout.split
+  split.before.rect, split.after.rect = { 0, 0, 0.65, 1 }, { 0.65, 0, 0.35, 1 }
+  world.stuck = true
+  world.handlers.session_view_changed({}, { session_id = "session:1" })
+  world.stuck, world.calls = false, {}
+  world.handlers.session_view_changed({}, { session_id = "session:1" })
+  check.eq(
+    { asked("session.resize_pane", "ratio"), asked("session.resize_layer", "bounds")[1] },
+    { {}, { 0, 0, 0.65, 1 } }
+  )
 end)
 
 check.test("each program that can pause is asked to on its own, until it closes or the watcher is replaced", function()

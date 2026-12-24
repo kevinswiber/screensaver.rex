@@ -173,11 +173,16 @@ function M.show(session_id, savers, options, remote, covers, pause_path)
     layouts[index] = rex.layout.block({ flavor = M.FLAVOR, label = Layout.LABEL, options = block_options })
   end
 
+  local ended ---@type RexSessionZoomBlockResult?
   if zoomed and #spots > 0 then
     -- It ends anyway once a saver has the focus. Until then the watcher would see savers over panes
     -- that the zoom hides, and close them.
-    rex.call("session.zoom_block", { session_id = session_id, block_id = zoomed, zoom = false })
+    ended, err = rex.call("session.zoom_block", { session_id = session_id, block_id = zoomed, zoom = false })
+    if not ended then
+      return #panes > 0 and panes or nil, "can't end the zoom: " .. tostring(err)
+    end
   end
+  local opened = {} ---@type { layer_id: string, spot: ScreensaverSpot }[]
   for index, spot in ipairs(spots) do
     local result
     result, err = rex.call("session.new_layer", {
@@ -194,6 +199,7 @@ function M.show(session_id, savers, options, remote, covers, pause_path)
       -- the app showing it sizes it to the window at once. Kept, it would stay at 80x24 until the
       -- pointer moved over the window, and the saver would start over then.
       rex.call("session.disown_block", { session_id = session_id, block_ids = { block_id } })
+      opened[#opened + 1] = { layer_id = result.layer_id, spot = spot }
       panes[#panes + 1] = {
         block_id = block_id,
         layer_id = result.layer_id,
@@ -207,7 +213,29 @@ function M.show(session_id, savers, options, remote, covers, pause_path)
     end
   end
   if #panes == 0 then
+    view = ended and rex.call("session.view", { session_id = session_id })
+    if ended and view and view.revision == ended.revision then
+      -- Nothing has happened since the zoom ended, so leave things as they were.
+      rex.call("session.zoom_block", { session_id = session_id, block_id = zoomed, zoom = true })
+    end
     return nil, failed
+  end
+  -- They open in front of everything. Each belongs right in front of its pane, or a floating pane would
+  -- still be behind the savers over the tiles once its own is gone. The last goes first, since the next
+  -- goes behind it.
+  for index = #opened, 1, -1 do
+    local spot = opened[index].spot
+    if spot.block_id then
+      local ordered
+      ordered, err = rex.call(spot.layer_id and "session.raise_layer" or "session.lower_layer", {
+        session_id = session_id,
+        layer_id = opened[index].layer_id,
+        relative_layer_id = spot.layer_id,
+      })
+      if not ordered then
+        failed = "can't put it behind what is in front of its pane: " .. tostring(err)
+      end
+    end
   end
   for _, pane in ipairs(panes) do
     if pane.focus then
@@ -230,27 +258,39 @@ end
 ---@param session_id string
 ---@param options ScreensaverOptions
 ---@param covers table<string, string> See `Layout.moved`.
----@param places table<string, number[]> See `Layout.moved`.
-function M.follow(session_id, options, covers, places)
+---@param holds table<string, ScreensaverHold> See `Layout.moved`.
+---@param settled? boolean See `Layout.moved`.
+---@return boolean? dragging Whether someone dragged a saver, so that this has to be done again, settled,
+---  once they are done. Nil when the session can't be looked at.
+function M.follow(session_id, options, covers, holds, settled)
   local view = rex.call("session.view", { session_id = session_id })
-  for _, window in ipairs(view and view.windows or {}) do
-    local moved, resized = Layout.moved(window, options, covers, places)
+  if not view then
+    return nil
+  end
+  local dragging = false
+  for _, window in ipairs(view.windows or {}) do
+    local moved, resized, dragged = Layout.moved(window, options, covers, holds, settled)
+    dragging = dragging or dragged
     for _, change in ipairs(resized) do
       change.session_id = session_id
       rex.call(change.layer_id and "session.resize_layer" or "session.resize_pane", change)
     end
     for _, saver in ipairs(moved) do
-      if saver.bounds then
+      if not saver.bounds then
+        M.close(session_id, saver.block_id)
+      elseif
         rex.call("session.resize_layer", {
           session_id = session_id,
           layer_id = saver.layer_id,
           bounds = saver.bounds,
         })
-      else
-        M.close(session_id, saver.block_id)
+      then
+        -- Known only now. Had it failed, the saver would seem to have been dragged from there.
+        holds[saver.block_id].seen = saver.bounds
       end
     end
   end
+  return dragging
 end
 
 ---Close one saver pane. Its floating layer goes with it.

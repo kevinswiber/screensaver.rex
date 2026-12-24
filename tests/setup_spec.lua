@@ -109,6 +109,10 @@ local function reset()
         end
         return {}
       elseif method == "session.new_layer" then
+        if world.full then
+          world.full()
+          return nil, "no room"
+        end
         world.opened = (world.opened or 0) + 1
         if world.fails == world.opened then
           return nil, "no room"
@@ -118,6 +122,19 @@ local function reset()
         end
         local number = world.opened == 1 and "" or tostring(world.opened)
         return { layer_id = "layer:new" .. number, block_ids = { "block:new" .. number } }
+      elseif method == "session.zoom_block" then
+        if world.unzoomable then
+          return nil, "conflict"
+        end
+        local view = world.views[args.session_id]
+        view.windows[1].zoomed_block_id = args.zoom and args.block_id or nil
+        view.revision = view.revision + 1
+        return { block_id = args.block_id, zoomed = args.zoom, revision = view.revision }
+      elseif method == "session.lower_layer" or method == "session.raise_layer" then
+        if world.unordered then
+          return nil, "conflict"
+        end
+        return {}
       elseif method == "block.close" or method == "session.disown_block" then
         return {}
       end
@@ -327,6 +344,98 @@ check.test("with cover = panes, start opens a saver over each pane, and focuses 
   local names = { result.panes[1].saver, result.panes[2].saver }
   table.sort(names)
   check.eq(names, { "dvd", "fire" })
+end)
+
+-- And a floating pane over those two, which is zoomed.
+local function zoom()
+  split()
+  world.views["session:a"].revision = 7
+  local window = world.views["session:a"].windows[1]
+  window.layers[2] = {
+    kind = "floating",
+    layer_id = "layer:notes",
+    layout = { rect = { 0.2, 0.2, 0.5, 0.5 }, block_id = "block:notes" },
+  }
+  window.focused_block_id, window.zoomed_block_id = "block:notes", "block:notes"
+  return window
+end
+
+check.test("a floating pane's zoom ends before savers open, since they are for the window without it", function()
+  reset()
+  setup({ cover = "panes", saver = "fire" })
+  local window = zoom()
+  local zoomed
+  world.on_open = function()
+    zoomed = zoomed or window.zoomed_block_id
+  end
+  run("screensaver_start")
+  check.eq({ #called("session.new_layer"), zoomed, #called("session.zoom_block") }, { 3, nil, 1 })
+  -- When it can't be ended, they would be in the wrong places. One that is already up doesn't hide
+  -- that, or take the focus, which would end the zoom after all.
+  for _, up in ipairs({ false, true }) do
+    reset()
+    setup({ cover = "panes", wake_all = false, saver = "fire" })
+    window = zoom()
+    if up then
+      window.layers[3] = saver_layer("block:saver")
+      window.layers[3].bounds = { 0, 0, 0.5, 1 }
+    end
+    world.unzoomable = true
+    check.raises(function()
+      run("screensaver_start")
+    end, "can't end the zoom: conflict")
+    check.eq({ #called("session.new_layer"), #called("session.focus_block") }, { 0, 0 })
+    check.eq(window.zoomed_block_id, "block:notes")
+  end
+end)
+
+check.test("each saver goes right in front of its pane, and behind what was in front of that", function()
+  reset()
+  setup({ cover = "panes", saver = "fire" })
+  zoom()
+  run("screensaver_start")
+  -- The last goes first, and the next one behind it.
+  check.eq(called("session.lower_layer"), {
+    { session_id = "session:a", layer_id = "layer:new2" },
+    { session_id = "session:a", layer_id = "layer:new" },
+  })
+  check.eq(called("session.raise_layer"), {
+    { session_id = "session:a", layer_id = "layer:new3", relative_layer_id = "layer:notes" },
+  })
+  -- Savers that can't be put there are up all the same, and whoever started them hears of it.
+  reset()
+  setup({ cover = "panes", saver = "fire" })
+  zoom()
+  world.unordered = true
+  local started = run("screensaver_start")
+  check.eq({ #started.panes, started.warning }, { 3, "can't put it behind what is in front of its pane: conflict" })
+  -- One over the whole window stays in front of it all.
+  reset()
+  setup({ saver = "fire" })
+  run("screensaver_start")
+  check.eq({ called("session.lower_layer"), called("session.raise_layer") }, { {}, {} })
+end)
+
+check.test("a floating pane is zoomed again when no saver could open", function()
+  local function fail(meanwhile)
+    reset()
+    setup({ cover = "panes", saver = "fire" })
+    local window = zoom()
+    function world.full()
+      meanwhile(window)
+    end
+    check.raises(function()
+      run("screensaver_start")
+    end, "no room")
+    return window.zoomed_block_id
+  end
+  check.eq(fail(function() end), "block:notes")
+  -- But not over what the person did since.
+  local since = fail(function()
+    local view = world.views["session:a"]
+    view.revision = view.revision + 1
+  end)
+  check.eq(since, nil)
 end)
 
 check.test("with wake_all = false, each saver goes back to the pane under it", function()

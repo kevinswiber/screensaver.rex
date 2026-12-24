@@ -62,9 +62,9 @@ local state = Policy.new(options.idle_minutes * 60, not options.wake_all)
 -- The session each showing saver is in, by block ID.
 local sessions = {}
 -- Whether savers wake apart, over panes that people work beside, and the pane each one covers and
--- where that had it. See `Layout.moved`.
+-- what is known of it. See `Layout.moved`.
 local follows = options.cover == "panes" and not options.wake_all
-local covers, places = {}, {}
+local covers, holds = {}, {}
 local viewers
 local pause_unseen = options.pause_unseen and not options.observe_viewers
 if (options.observe_viewers or options.pause_unseen) and options.sessions == "attached" then
@@ -76,7 +76,7 @@ local function forget(block_id)
   if viewers then
     viewers.remove(sessions[block_id], block_id)
   end
-  sessions[block_id], covers[block_id], places[block_id] = nil, nil, nil
+  sessions[block_id], covers[block_id], holds[block_id] = nil, nil, nil
 end
 
 ---Stop if a newer watcher has taken over. Until this one looks, it still hears of events, and by its
@@ -102,6 +102,33 @@ end
 local function track(session_id, block_id)
   sessions[block_id] = session_id
   Policy.shown(state, block_id, os.time())
+end
+
+-- How long a dragged saver has to be left alone before it goes back over its pane, in seconds.
+local SETTLED = 0.4
+local settling = {} ---@type table<string, table> The timer for that, by session.
+
+---Keep the savers in a session over their panes, and again once nobody drags one any more.
+---@param session_id string
+---@param retries? integer How often to try again if the session can't be looked at.
+local function follow(session_id, retries)
+  local dragging = Pane.follow(session_id, options, covers, holds, not settling[session_id])
+  if dragging then
+    retries = 5
+  elseif dragging == nil and retries and retries > 0 then
+    retries = retries - 1
+  else
+    return
+  end
+  if settling[session_id] then
+    settling[session_id]:cancel()
+  end
+  settling[session_id] = rex.after(SETTLED, function()
+    settling[session_id] = nil
+    if not retired() then
+      follow(session_id, retries)
+    end
+  end)
 end
 
 -- Other hosts' savers stay up while this file holds the token they were started with. See host.lua.
@@ -348,7 +375,7 @@ rex.on("block_created", function(ctx, event)
   if event.label == Layout.LABEL and event.block_id and session_id and not retired() then
     track(session_id, event.block_id)
     if follows then
-      Pane.follow(session_id, options, covers, places)
+      follow(session_id)
     end
     -- A saver is up, so look for the person coming back.
     schedule(Policy.SHOWING_DELAY)
@@ -371,7 +398,7 @@ if follows then
     for _, with_saver in pairs(sessions) do
       if session_id and with_saver == session_id then
         if not retired() then
-          Pane.follow(session_id, options, covers, places)
+          follow(session_id)
         end
         return
       end
@@ -400,7 +427,7 @@ rex.after(0, function()
     track(pane.session_id, pane.block_id)
     if follows and not followed[pane.session_id] then
       followed[pane.session_id] = true
-      Pane.follow(pane.session_id, options, covers, places)
+      follow(pane.session_id)
     end
   end
   schedule(1)
