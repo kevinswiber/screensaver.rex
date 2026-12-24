@@ -12,6 +12,10 @@ function M.show(value)
   if type(value) == "string" then
     return string.format("%q", value)
   end
+  if type(value) == "number" and value % 1 == 0 and math.abs(value) < 2 ^ 53 then
+    -- Newer Luas write a whole number that came from a division as 2.0.
+    return string.format("%d", value)
+  end
   if type(value) ~= "table" then
     return tostring(value)
   end

@@ -1,6 +1,6 @@
 # screensaver.rex
 
-A screensaver for [Rex](https://www.superlogical.com/rex/docs). When you stop typing and moving the pointer, a floating pane opens over the window of each session you have open, and a saver plays in it until you are back.
+A screensaver for [Rex](https://www.superlogical.com/rex/docs). When you stop typing and moving the pointer, a floating pane opens over the window of each session you have open, and a saver plays in it until you are back. Or give [each pane its own](#a-saver-over-each-pane).
 
 https://github.com/user-attachments/assets/e31c6ea2-209a-4aa8-af30-1a1f0435c5b0
 
@@ -70,8 +70,8 @@ Then reload your Rex config (`rex config reload`).
 
 ## How it works
 
-- **Starting.** After `idle_minutes` without a key, a click, or a pointer move, a saver starts in the active window of every session a Rex app on this machine has open.
-- **Waking.** Any key, a click, the wheel, or a moved pointer closes it, and the focus goes back to the pane you were in. The [`wake`](#what-wakes-a-saver) option narrows that down. The key that wakes the saver goes to the saver, not to your shell. One saver waking closes the rest.
+- **Starting.** After `idle_minutes` without a key, a click, or a pointer move, a saver starts in the active window of every session a Rex app on this machine has open. The [`cover`](#a-saver-over-each-pane) option starts one over each pane there instead.
+- **Waking.** Any key, a click, the wheel, or a moved pointer closes it, and the focus goes back to the pane you were in. The [`wake`](#what-wakes-a-saver) option narrows that down. The key that wakes the saver goes to the saver, not to your shell. One saver waking closes the rest, unless [each wakes on its own](#savers-that-wake-on-their-own).
 - **Once per absence.** A saver that you close, or that fails, doesn't come back until you have been active and gone idle again.
 
 Rex's configuration file gets no events and no timers, so a small watcher runs beside the server: `rex do lua/screensaver/watch.lua --all`. `setup()` starts it each time the config loads, and each load replaces the watcher before it, which is how a changed option takes effect. It stops when the server does. Its log is `watcher.log` in the [`state_dir`](#options).
@@ -80,7 +80,7 @@ Rex's configuration file gets no events and no timers, so a small watcher runs b
 
 | Action | Palette title | What it does |
 | --- | --- | --- |
-| `screensaver_start` | **Start Screensaver** | Starts a saver over the focused window. Takes an optional `name`. |
+| `screensaver_start` | **Start Screensaver** | Starts a saver over the focused window, or over each of its panes. Takes an optional `name`. |
 | `screensaver_choose` | **Choose Screensaver…** | Lists the savers and starts the one you pick. |
 | `screensaver_stop` | **Stop Screensaver** | Closes every saver, in every session. |
 | `screensaver_list` | **List Screensavers** | Lists every saver and where it comes from. Choosing one starts it. |
@@ -101,7 +101,9 @@ rex do screensaver_list --json
 | `idle_minutes` | `5` | Minutes of idleness before a saver starts. `0` never starts one. |
 | `saver` | `"dvd"` | The saver to start: a name, `"random"`, or a list of names to pick from at random. |
 | `wake` | `{ "key", "click", "scroll", "move" }` | What closes a saver. See [What wakes a saver](#what-wakes-a-saver). |
-| `bounds` | `{ 0, 0, 1, 1 }` | Where the floating pane sits, as `{ x, y, width, height }` fractions of the window. |
+| `cover` | `"window"` | What a saver goes over: `"window"` for one over the whole window, or `"panes"` for one over each pane. See [A saver over each pane](#a-saver-over-each-pane). |
+| `wake_all` | `true` | Whether waking one saver wakes them all. See [Savers that wake on their own](#savers-that-wake-on-their-own). |
+| `bounds` | `{ 0, 0, 1, 1 }` | Where a saver's floating pane sits, as `{ x, y, width, height }` fractions of what it covers. |
 | `savers` | `{}` | More savers by name. See [Adding a saver](#adding-a-saver). |
 | `dir` | `~/.config/rex/screensavers` | A directory whose `*.lua` files are savers. `false` for none. |
 | `sessions` | `"attached"` | Which sessions get a saver on idle: `"attached"` for the ones a Rex app has open, or `"all"`. |
@@ -117,6 +119,37 @@ rex do screensaver_list --json
 | `state_dir` | `~/.local/state/rex/screensaver`, or `%LOCALAPPDATA%\rex\state\screensaver` on Windows | Where the watcher keeps its token and log. |
 
 An option that doesn't exist, or has the wrong shape, stops the config load with a message that names it.
+
+### A saver over each pane
+
+With `cover = "panes"`, each pane in the window gets a saver of its own, so your layout still shows:
+
+```lua
+opts = { cover = "panes", saver = "random" }
+```
+
+- When `saver` is `"random"` or a list, the savers are shuffled and dealt out to the panes, starting over when they run out. With one name, every pane gets that saver, each playing its own way.
+- They wake together, unless you [say otherwise](#savers-that-wake-on-their-own). Touching one closes them all, and the focus goes back to the pane you were in.
+- Your own floating panes get savers too, unless they are minimized. The panes hidden behind a zoomed one get none, but a floating pane goes back to its own size first, since Rex ends its zoom when a saver takes the focus.
+- Each saver is a program of its own, so a window with many panes takes more of the CPU.
+- `dvd` needs a pane larger than its logo, which is 25 columns by 9 rows. In a smaller one the logo is cut off and stays put.
+- On Windows, or started by hand on another host, a saver that is a [program](#any-terminal-program) relies on the watcher to close the others. Where there is none, quitting it closes only that one. **Stop Screensaver** closes the rest.
+
+### Savers that wake on their own
+
+With `wake_all = false`, a saver stays up until you touch that one, so you can work in one pane while the others stay covered:
+
+```lua
+opts = { cover = "panes", wake_all = false, wake = { "key", "click" } }
+```
+
+- A key or a click closes the saver with the focus. For any other, click it twice: the first click only gives it the focus. Either way you land in the pane under it.
+- Leave `"move"` out of `wake`, as above, or the pointer closes every saver it crosses.
+- Input anywhere else, in another pane or another app, leaves the savers up. **Stop Screensaver** closes them all.
+- Going idle again covers the panes that are bare, from a new shuffle, so a saver that is still up can turn up twice. Idle time is for the whole machine, so a pane you aren't using stays bare while you work in another.
+- A saver and its pane are resized together, whichever one you drag, and the saver closes with its pane. Where the pane can't follow, as at the edge of the window, the saver goes back once you let go. Zooming a pane closes the savers over the ones it hides. This takes the watcher, and doesn't reach other hosts.
+- A saver that is a [program](#any-terminal-program) closes on its own quit keys, and nothing else. On Windows and other hosts, Rex picks the pane that gets the focus then.
+- With `cover = "window"`, this is for each session: the one you touch wakes, and the others stay covered.
 
 ### Observing viewers
 
@@ -151,9 +184,14 @@ To keep a saver up when the mouse is bumped:
 opts = { wake = { "key", "click" } }
 ```
 
+With `wake_all = false`, only input in a saver's own pane counts, and the pointer has to move 3 columns or 2 rows. Otherwise:
+
 - On macOS, this covers input anywhere on the Mac, whichever app has the focus.
 - On Windows, this covers input anywhere on the PC for the list above, and for any other list with all three of `"key"`, `"click"`, and `"scroll"`. Windows only tells a moved pointer from the rest, so a shorter list only covers input in the saver's own pane.
 - With `idle_command`, which gives one number for all input, a list without all four kinds only covers input in the saver's own pane.
+
+Either way:
+
 - `wake` doesn't change what keeps a saver from starting: moving the pointer still counts as being there.
 - A program run as a saver also closes on its own quit keys, whatever `wake` says.
 
@@ -168,7 +206,7 @@ opts = { hosts = { "build", "lab" } }
 ```
 
 - Going idle here starts a saver in each session that this machine's Rex app has open on those hosts. Other people's sessions there are left alone.
-- Coming back closes them all, wherever you touched first.
+- Coming back closes them all, wherever you touched first. With `wake_all = false`, each stays up until you touch it.
 - The watcher connects to each host when you go idle. Only name hosts that let you in without asking, such as with an SSH key that needs no touch or passphrase. Otherwise the prompt comes up while you are away.
 - A host that can't be reached is noted in the log and skipped.
 - A saver that is a [program](#any-terminal-program) runs on the host, which may not have it. On idle, hosts get one of the Lua savers from your `saver` option instead, or `dvd`.
@@ -297,7 +335,7 @@ opts = {
 }
 ```
 
-A string is the path of a Lua saver, and `false` hides a saver. The watcher closes a command saver when you are active again. Between that and whatever key the program itself quits on, it wakes like any other, as long as idle time can be measured.
+A string is the path of a Lua saver, and `false` hides a saver. The watcher closes a command saver when you are active again, unless `wake_all` is `false`. Between that and whatever key the program itself quits on, it wakes like any other, as long as idle time can be measured.
 
 These all make good savers, and are in Homebrew:
 
@@ -367,7 +405,7 @@ To add a platform for good, add a provider to `idle.lua`. The start and wake rul
 ## Limits
 
 - On Windows with Rex 1.0.1, a console window may flash when the config loads. Newer versions keep it hidden.
-- On macOS and Windows, any pointer movement wakes the saver, however small, unless [`wake`](#what-wakes-a-saver) leaves `"move"` out.
+- On macOS and Windows, any pointer movement wakes the saver, however small, unless [`wake`](#what-wakes-a-saver) leaves `"move"` out or `wake_all` is `false`.
 - A saver is a terminal, so it draws in cells: block characters and 24-bit color, no images.
 
 ## Development
@@ -375,13 +413,15 @@ To add a platform for good, add a provider to `idle.lua`. The start and wake rul
 ```sh
 tests/run.sh              # every runtime: luajit, lua, and rex
 tests/integration.sh      # only the integration test
+tests/panes.sh            # only the one for savers over panes
 pwsh tests/integration.ps1  # the integration test on Windows
 stylua . && luacheck . && lua-language-server --check . --checklevel=Warning
 ```
 
 - `tests/logic_spec.lua` tests the code that never calls Rex: the screen, input, the idle policy and providers, options, the saver registry, and the savers that ship.
 - `tests/setup_spec.lua` tests `setup()` and the actions against a stand-in for Rex's Lua API.
-- `tests/integration.sh` starts a scratch Rex server with a made-up idle clock, and a second one that stands in for another host, and checks that savers start, draw, wake, and stay away. It never talks to your own Rex server. `tests/integration.ps1` is a shorter version for Windows, where the other tests don't run.
+- `tests/scripts_spec.lua` tests the scripts that run beside a server and in its panes, against a stand-in too.
+- `tests/integration.sh` starts a scratch Rex server with a made-up idle clock, and a second one that stands in for another host, and checks that savers start, draw, wake, and stay away. `tests/panes.sh` does the same for savers over panes. Neither talks to your own Rex server. `tests/integration.ps1` is a shorter version for Windows, where the other tests don't run.
 
 `tests/config.lua` loads your checkout, to try an action in your own session without installing anything:
 
@@ -400,8 +440,8 @@ rex do lua/screensaver/run.lua saver=dvd
 | `lua/screensaver/init.lua` | `setup()`, the actions, and starting the watcher |
 | `lua/screensaver/watch.lua` | The watcher script: idle start, wake |
 | `lua/screensaver/host.lua`, `bundle.lua` | Savers on another host: the script that shows them, and packing a saver to send there |
-| `lua/screensaver/run.lua` | The script that runs a Lua saver in its pane |
-| `lua/screensaver/pane.lua` | Opening, finding, and closing the floating panes |
+| `lua/screensaver/run.lua`, `leave.lua` | The script that runs a Lua saver in its pane, and what a saver does on its way out |
+| `lua/screensaver/pane.lua`, `layout.lua` | Opening, finding, and closing the floating panes, and where they go |
 | `lua/screensaver/policy.lua`, `idle.lua`, `idle.ps1` | When to start and wake, and where idle time comes from |
 | `lua/screensaver/platform.lua`, `tty.lua`, `launch.ps1` | What differs on Windows: paths, the terminal, and starting the watcher |
 | `windows/idle-reporter.ps1` | Idle time for a server that runs as a [Windows service](#windows) |

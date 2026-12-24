@@ -7,7 +7,7 @@ local M = {}
 local here = Platform.directory(debug.getinfo(1, "S").source)
 
 -- What run.lua requires, and what a saver may.
-M.modules = { "input", "kit", "options", "platform", "registry", "screen", "tty" }
+M.modules = { "input", "kit", "layout", "leave", "options", "platform", "registry", "screen", "tty" }
 
 -- The script goes in environment variables, SCREENSAVER_CODE_1 and on, since Windows allows a
 -- command line of 32,767 characters and a variable as many.

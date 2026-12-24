@@ -24,7 +24,10 @@ M.defaults = {
   idle_minutes = 5,
   -- The saver to start: a name, "random", or a list of names to pick from at random.
   saver = "dvd",
-  -- Where the floating pane sits, as { x, y, width, height } fractions of the window.
+  -- What a saver goes over: "window" for one over the whole window, or "panes" for one over each
+  -- pane in it.
+  cover = "window",
+  -- Where a saver's floating pane sits, as { x, y, width, height } fractions of what it covers.
   bounds = { 0, 0, 1, 1 },
   -- More savers, by name: the path of a Lua saver, { command = { ... } } for any program
   -- that draws in a terminal, or false to hide one.
@@ -48,6 +51,8 @@ M.defaults = {
   hosts = {},
   -- What wakes a saver: any of "key", "click", "scroll", and "move", which is the pointer moving.
   wake = { "key", "click", "scroll", "move" },
+  -- Whether waking one saver wakes them all. false for each to stay up until it is touched itself.
+  wake_all = true,
   -- A key that starts the saver, such as "ctrl+cmd+l". false for none.
   key = false,
   -- Whether to run the background watcher that starts savers on idle and closes them when
@@ -130,8 +135,12 @@ function checks.saver(value)
   return true
 end
 
+function checks.cover(value)
+  return value == "window" or value == "panes", '"window" or "panes"'
+end
+
 function checks.bounds(value)
-  local expected = "{ x, y, width, height } as fractions of the window that fit inside it"
+  local expected = "{ x, y, width, height } as fractions of what a saver covers that fit inside it"
   if type(value) ~= "table" or #value ~= 4 then
     return false, expected
   end
@@ -205,6 +214,10 @@ function checks.wake(value)
     end
   end
   return true
+end
+
+function checks.wake_all(value)
+  return type(value) == "boolean", "true or false"
 end
 
 function checks.key(value)
