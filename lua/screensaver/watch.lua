@@ -73,9 +73,10 @@ local provider, why = Idle.pick(options, rex.exec)
 local state = Policy.new(options.idle_minutes * 60, not options.wake_all)
 -- The session each showing saver is in, by block ID.
 local sessions = {}
--- Whether savers wake apart, over panes that people work beside, and the pane each one covers.
+-- Whether savers wake apart, over panes that people work beside, and the pane each one covers and
+-- where that had it. See `Layout.moved`.
 local follows = options.cover == "panes" and not options.wake_all
-local covers = {}
+local covers, places = {}, {}
 
 ---@param session_id string
 ---@param block_id string
@@ -316,6 +317,9 @@ rex.on("block_created", function(ctx, event)
   local session_id = event.session_id or ctx.session_id
   if event.label == Layout.LABEL and event.block_id and session_id and not retired() then
     track(session_id, event.block_id)
+    if follows then
+      Pane.follow(session_id, options, covers, places)
+    end
     -- A saver is up, so look for the person coming back.
     schedule(Policy.SHOWING_DELAY)
   end
@@ -324,7 +328,7 @@ end)
 rex.on("block_closed", function(_, event)
   if event.block_id and sessions[event.block_id] and not retired() then
     sessions[event.block_id] = nil
-    covers[event.block_id] = nil
+    covers[event.block_id], places[event.block_id] = nil, nil
     if Policy.closed(state, event.block_id, event.reason) then
       -- Someone touched one saver, so the person is back for all of them.
       wake()
@@ -338,7 +342,7 @@ if follows then
     for _, with_saver in pairs(sessions) do
       if session_id and with_saver == session_id then
         if not retired() then
-          Pane.follow(session_id, options, covers)
+          Pane.follow(session_id, options, covers, places)
         end
         return
       end
@@ -367,7 +371,7 @@ rex.after(0, function()
     track(pane.session_id, pane.block_id)
     if follows and not followed[pane.session_id] then
       followed[pane.session_id] = true
-      Pane.follow(pane.session_id, options, covers)
+      Pane.follow(pane.session_id, options, covers, places)
     end
   end
   schedule(1)

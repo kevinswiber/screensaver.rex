@@ -216,15 +216,21 @@ function M.show(session_id, savers, options, remote, covers)
   return panes, failed
 end
 
----Keep each saver in a session over its pane, for savers that wake apart. One whose pane has closed,
----or is out of sight behind a zoomed one, closes.
+---Keep each saver in a session over its pane, for savers that wake apart, whichever of the two was
+---resized. One whose pane has closed, or is out of sight behind a zoomed one, closes.
 ---@param session_id string
 ---@param options ScreensaverOptions
 ---@param covers table<string, string> See `Layout.moved`.
-function M.follow(session_id, options, covers)
+---@param places table<string, number[]> See `Layout.moved`.
+function M.follow(session_id, options, covers, places)
   local view = rex.call("session.view", { session_id = session_id })
   for _, window in ipairs(view and view.windows or {}) do
-    for _, saver in ipairs(Layout.moved(window, options, covers)) do
+    local moved, resized = Layout.moved(window, options, covers, places)
+    for _, change in ipairs(resized) do
+      change.session_id = session_id
+      rex.call(change.layer_id and "session.resize_layer" or "session.resize_pane", change)
+    end
+    for _, saver in ipairs(moved) do
       if saver.bounds then
         rex.call("session.resize_layer", {
           session_id = session_id,

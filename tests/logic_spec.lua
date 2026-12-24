@@ -982,26 +982,26 @@ check.test("savers that wake apart follow their panes, and close with them", fun
   put_saver(window, "block:s1", { 0, 0, 0.5, 1 })
   put_saver(window, "block:s2", { 0.5, 0.25, 0.5, 0.75 })
   put_saver(window, "block:lost", { 0.1, 0.1, 0.1, 0.1 })
-  check.eq(Layout.moved(window, apart, covers), {})
+  check.eq(Layout.moved(window, apart, covers, {}), {})
   check.eq(covers, { ["block:s1"] = "block:left", ["block:s2"] = "block:low" })
   -- The border between the two on the right moves up.
   local right = window.layers[1].layout.split.after.split
   right.before.rect, right.after.rect = { 0.5, 0, 0.5, 0.1 }, { 0.5, 0.1, 0.5, 0.9 }
-  check.eq(Layout.moved(window, apart, covers), {
+  check.eq(Layout.moved(window, apart, covers, {}), {
     { block_id = "block:s2", layer_id = "layer:block:s2", bounds = { 0.5, 0.1, 0.5, 0.9 } },
   })
   -- The pane below closes, and the one above gets its place.
   window.layers[1].layout.split.after = { rect = { 0.5, 0, 0.5, 1 }, block_id = "block:high" }
-  check.eq(Layout.moved(window, apart, covers), { { block_id = "block:s2", layer_id = "layer:block:s2" } })
+  check.eq(Layout.moved(window, apart, covers, {}), { { block_id = "block:s2", layer_id = "layer:block:s2" } })
   -- The pane on the left is zoomed, over all the others.
   window.tiled_zoomed_block_id = "block:left"
-  check.eq(Layout.moved(window, apart, covers), {
+  check.eq(Layout.moved(window, apart, covers, {}), {
     { block_id = "block:s1", layer_id = "layer:block:s1", bounds = { 0, 0, 1, 1 } },
     { block_id = "block:s2", layer_id = "layer:block:s2" },
   })
   -- And then a floating one, which is in front of that too.
   window.tiled_zoomed_block_id, window.zoomed_block_id = nil, "block:notes"
-  check.eq(Layout.moved(window, apart, covers), {
+  check.eq(Layout.moved(window, apart, covers, {}), {
     { block_id = "block:s1", layer_id = "layer:block:s1" },
     { block_id = "block:s2", layer_id = "layer:block:s2" },
   })
@@ -1026,14 +1026,14 @@ check.test("panes in the same place each keep a saver of their own", function()
   -- With both up, the floating pane takes only its own saver with it.
   put_saver(window, "block:s2", left)
   local covers = {}
-  check.eq(Layout.moved(window, apart, covers), {})
+  check.eq(Layout.moved(window, apart, covers, {}), {})
   check.eq(covers, { ["block:s1"] = "block:left", ["block:s2"] = "block:notes" })
   window.layers[2].layout.rect = { 0, 0, 0.25, 1 }
-  check.eq(Layout.moved(window, apart, covers), {
+  check.eq(Layout.moved(window, apart, covers, {}), {
     { block_id = "block:s2", layer_id = "layer:block:s2", bounds = { 0, 0, 0.25, 1 } },
   })
   table.remove(window.layers, 2)
-  check.eq(Layout.moved(window, apart, covers), { { block_id = "block:s2", layer_id = "layer:block:s2" } })
+  check.eq(Layout.moved(window, apart, covers, {}), { { block_id = "block:s2", layer_id = "layer:block:s2" } })
 end)
 
 check.test("a saver whose pane was split is still a saver, and isn't resized under the other half", function()
@@ -1054,7 +1054,189 @@ check.test("a saver whose pane was split is still a saver, and isn't resized und
   check.eq(covered(window, apart, covers), { "block:high", "block:low focused", "block:notes", "block:new" })
   check.eq(covers, { ["block:s1"] = "block:left" })
   window.layers[1].layout.split.before.rect = { 0, 0, 0.4, 1 }
-  check.eq(Layout.moved(window, apart, covers), {})
+  check.eq(Layout.moved(window, apart, covers, {}), {})
+end)
+
+-- Do to a window what Rex would: move its borders and its layers.
+local function apply(window, moved, resized)
+  local function lay_out(node, rect)
+    node.rect = rect
+    local split = node.split
+    if split then
+      local at = split.direction == "vertical" and 2 or 1
+      local before, after = { rect[1], rect[2], rect[3], rect[4] }, { rect[1], rect[2], rect[3], rect[4] }
+      before[at + 2] = rect[at + 2] * split.ratio
+      after[at], after[at + 2] = rect[at] + before[at + 2], rect[at + 2] - before[at + 2]
+      lay_out(split.before, before)
+      lay_out(split.after, after)
+    end
+  end
+  local function has(node, block_id)
+    return node.block_id == block_id
+      or node.split ~= nil and (has(node.split.before, block_id) or has(node.split.after, block_id))
+  end
+  local function move_border(node, change)
+    local split = node.split
+    if split and has(split.before, change.before_block_id) and has(split.after, change.after_block_id) then
+      check.eq(split.direction, change.direction)
+      split.ratio = change.ratio
+    elseif split then
+      move_border(split.before, change)
+      move_border(split.after, change)
+    end
+  end
+  for _, layer in ipairs(window.layers) do
+    for _, change in ipairs(resized) do
+      if change.layer_id == nil then
+        move_border(layer.layout, change)
+      elseif change.layer_id == layer.layer_id then
+        layer.layout.rect = change.bounds
+      end
+    end
+    for _, saver in ipairs(moved) do
+      if saver.layer_id == layer.layer_id then
+        layer.bounds = saver.bounds
+      end
+    end
+    if not layer.bounds then
+      lay_out(layer.layout, layer.layout.rect)
+    end
+  end
+end
+
+-- A window as `split_window` has it, with a saver over each pane that has been seen there.
+local function covered_window(part)
+  local apart = options({ cover = "panes", wake_all = false, bounds = part })
+  local window = split_window()
+  local tiled = window.layers[1].layout
+  tiled.split.direction, tiled.split.ratio = "horizontal", 0.5
+  tiled.split.after.split.direction, tiled.split.after.split.ratio = "vertical", 0.25
+  window.layers[2].layer_id = "layer:notes"
+  for index, spot in ipairs(Layout.spots(window, apart)) do
+    put_saver(window, "block:s" .. index, spot.bounds)
+  end
+  local covers, places = {}, {}
+  local function follow()
+    return Layout.moved(window, apart, covers, places)
+  end
+  check.eq({ follow() }, { {}, {} })
+  -- Drag the saver over a pane to somewhere, and say what follows from it.
+  return window, follow, function(index, bounds)
+    window.layers[index + 2].bounds = bounds
+    return follow()
+  end
+end
+
+check.test("dragging a saver's edge moves the border of the pane under it", function()
+  local _, _, drag = covered_window()
+  local moved, resized = drag(1, { 0, 0, 0.6, 1 })
+  check.eq({ moved, #resized }, { {}, 1 })
+  check.eq(
+    resized[1],
+    { direction = "horizontal", before_block_id = "block:left", after_block_id = "block:high", ratio = 0.6 }
+  )
+  -- From the other side of the same border, and a corner, which is on two.
+  _, _, drag = covered_window()
+  moved, resized = drag(3, { 0.4, 0.5, 0.6, 0.5 })
+  check.eq(moved, {})
+  check.eq(resized, {
+    { direction = "horizontal", before_block_id = "block:left", after_block_id = "block:low", ratio = 0.4 },
+    { direction = "vertical", before_block_id = "block:high", after_block_id = "block:low", ratio = 0.5 },
+  })
+end)
+
+check.test("the savers next to one that was dragged follow, and then all is still", function()
+  local window, follow, drag = covered_window()
+  apply(window, drag(1, { 0, 0, 0.6, 1 }))
+  local moved, resized = follow()
+  check.eq({ #moved, moved[1].bounds, moved[2].bounds }, { 2, { 0.6, 0, 0.4, 0.25 }, { 0.6, 0.25, 0.4, 0.75 } })
+  check.eq(resized, {})
+  apply(window, moved, resized)
+  check.eq({ follow() }, { {}, {} })
+  -- The pane under it can still be dragged itself.
+  window.layers[1].layout.split.ratio = 0.3
+  apply(window, {}, {})
+  moved, resized = follow()
+  check.eq({ #moved, moved[1].bounds, resized }, { 3, { 0, 0, 0.3, 1 }, {} })
+end)
+
+check.test("a tile's saver goes back when there is no border to move", function()
+  for name, bounds in pairs({
+    ["the window's edge"] = { 0, 0.2, 0.5, 0.8 },
+    ["its header"] = { 0.2, 0, 0.5, 1 },
+  }) do
+    local _, _, drag = covered_window()
+    local moved, resized = drag(1, bounds)
+    check.eq({ #moved, moved[1].bounds, resized }, { 1, { 0, 0, 0.5, 1 }, {} }, name)
+  end
+  -- Nor can a border reach the other end of its split.
+  local _, _, drag = covered_window()
+  local moved, resized = drag(1, { 0, 0, 0.99, 1 })
+  check.eq({ moved[1].bounds, resized[1].ratio }, { { 0, 0, 0.95, 1 }, 0.95 })
+end)
+
+check.test("a floating pane goes wherever its saver is dragged", function()
+  for name, bounds in pairs({
+    header = { 0.4, 0.1, 0.5, 0.5 },
+    edge = { 0.25, 0.25, 0.7, 0.5 },
+    corner = { 0.1, 0.1, 0.65, 0.65 },
+  }) do
+    local window, follow, drag = covered_window()
+    local moved, resized = drag(4, bounds)
+    for index, value in ipairs(resized[1].bounds) do
+      resized[1].bounds[index] = math.floor(value * 1000 + 0.5) / 1000
+    end
+    check.eq({ moved, resized }, { {}, { { layer_id = "layer:notes", bounds = bounds } } }, name)
+    apply(window, moved, resized)
+    check.eq({ follow() }, { {}, {} }, name)
+  end
+end)
+
+check.test("nobody dragged a saver over a zoomed pane, or one that was never seen in place", function()
+  local window, follow, drag = covered_window()
+  window.tiled_zoomed_block_id = "block:left"
+  follow()
+  window.layers[3].bounds = { 0, 0, 1, 1 }
+  follow()
+  local moved, resized = drag(1, { 0, 0, 0.6, 1 })
+  check.eq({ moved[1].bounds, resized }, { { 0, 0, 1, 1 }, {} })
+  window = split_window()
+  put_saver(window, "block:s1", { 0, 0, 0.6, 1 })
+  local apart = options({ cover = "panes", wake_all = false })
+  moved, resized = Layout.moved(window, apart, { ["block:s1"] = "block:left" }, {})
+  check.eq({ moved[1].bounds, resized }, { { 0, 0, 0.5, 1 }, {} })
+end)
+
+check.test("a dragged edge stays where it was dropped, whatever part of a pane a saver covers", function()
+  -- The saver, and the edge as an index into { left, top, right, bottom }.
+  local edges = { { 1, 3 }, { 2, 1 }, { 2, 4 }, { 3, 2 }, { 4, 1 }, { 4, 4 } }
+  for _, part in ipairs({ { 0, 0, 1, 1 }, { 0.1, 0.1, 0.8, 0.8 }, { 0.25, 0, 0.5, 1 }, { 0, 0.5, 1, 0.5 } }) do
+    for _, edge in ipairs(edges) do
+      for _, by in ipairs({ -0.08, -0.03, 0.03, 0.08 }) do
+        local window, follow, drag = covered_window(part)
+        local index, side = edge[1], edge[2]
+        local from = window.layers[index + 2].bounds
+        local axis = (side - 1) % 2 + 1
+        local at = from[axis] + (side > 2 and from[axis + 2] or 0) + by
+        local to = { from[1], from[2], from[3], from[4] }
+        if side > 2 then
+          to[axis + 2] = at - from[axis]
+        else
+          to[axis], to[axis + 2] = at, from[axis] + from[axis + 2] - at
+        end
+        apply(window, drag(index, to))
+        local is = window.layers[index + 2].bounds
+        local got = side > 2 and is[axis] + is[axis + 2] or is[axis]
+        local what = table.concat(part, " ") .. ", saver " .. index .. ", edge " .. side .. ", by " .. by
+        check.eq(math.abs(got - at) < 0.001, true, what .. ", at " .. at .. ", got " .. got)
+        -- The others catch up, and then nothing moves again.
+        local moved, resized = follow()
+        check.eq(resized, {}, what)
+        apply(window, moved, resized)
+        check.eq({ follow() }, { {}, {} }, what)
+      end
+    end
+  end
 end)
 
 check.test("a zoomed saver changes nothing for the others", function()
@@ -1062,7 +1244,7 @@ check.test("a zoomed saver changes nothing for the others", function()
   local window = split_window()
   put_saver(window, "block:s1", { 0, 0, 0.5, 1 })
   window.focused_block_id, window.zoomed_block_id = "block:s1", "block:s1"
-  check.eq(Layout.moved(window, apart, {}), {})
+  check.eq(Layout.moved(window, apart, {}, {}), {})
   check.eq(covered(window, apart), { "block:high", "block:low", "block:notes" })
 end)
 
