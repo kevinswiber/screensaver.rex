@@ -1,6 +1,6 @@
 -- An empty file is a short lease. Renew only for live blocks from our own idle launch.
 -- A consumer must stop holding after eight seconds without a renewal.
-local Pane = require("screensaver.pane")
+local Layout = require("screensaver.layout")
 
 local M = {}
 
@@ -8,7 +8,7 @@ local function showing(session)
   local view = rex.call("session.view", { session_id = session })
   local live = {}
   if view then
-    for _, pane in ipairs(Pane.find(view)) do
+    for _, pane in ipairs(Layout.find(view)) do
       live[pane.block_id] = true
     end
   end

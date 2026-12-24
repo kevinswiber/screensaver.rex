@@ -19,6 +19,7 @@ local function saver_layer(block_id)
   return {
     kind = "floating",
     layer_id = "layer:" .. block_id,
+    bounds = { 0, 0, 1, 1 },
     blocks = { { block_id = block_id, label = "Screensaver" } },
   }
 end
@@ -35,7 +36,11 @@ local function reset()
       ["session:a"] = {
         active_window_id = "window:a1",
         windows = {
-          { window_id = "window:a1", layers = { { kind = "tiled", blocks = { { block_id = "block:shell" } } } } },
+          {
+            window_id = "window:a1",
+            focused_block_id = "block:shell",
+            layers = { { kind = "tiled", blocks = { { block_id = "block:shell" } } } },
+          },
         },
       },
       ["session:b"] = {
@@ -97,8 +102,39 @@ local function reset()
           return nil, "session_not_found"
         end
         return view
+      elseif method == "session.focus_block" then
+        world.focused = args.block_id
+        if world.unfocusable then
+          return nil, "not_found"
+        end
+        return {}
       elseif method == "session.new_layer" then
-        return { layer_id = "layer:new", block_ids = { "block:new" } }
+        if world.full then
+          world.full()
+          return nil, "no room"
+        end
+        world.opened = (world.opened or 0) + 1
+        if world.fails == world.opened then
+          return nil, "no room"
+        end
+        if world.on_open then
+          world.on_open()
+        end
+        local number = world.opened == 1 and "" or tostring(world.opened)
+        return { layer_id = "layer:new" .. number, block_ids = { "block:new" .. number } }
+      elseif method == "session.zoom_block" then
+        if world.unzoomable then
+          return nil, "conflict"
+        end
+        local view = world.views[args.session_id]
+        view.windows[1].zoomed_block_id = args.zoom and args.block_id or nil
+        view.revision = view.revision + 1
+        return { block_id = args.block_id, zoomed = args.zoom, revision = view.revision }
+      elseif method == "session.lower_layer" or method == "session.raise_layer" then
+        if world.unordered then
+          return nil, "conflict"
+        end
+        return {}
       elseif method == "block.close" or method == "session.disown_block" then
         return {}
       end
@@ -242,7 +278,12 @@ check.test("start opens the saver in a focused floating pane over the active win
   local command = block.options.command
   check.eq({ command[1], command[2], command[5] }, { "/bin/sh", "-c", "<json>" })
   check.eq(command[4], root_dir .. "/lua/screensaver/run.lua")
-  check.eq(calls.encoded, { saver = root_dir .. "/lua/screensaver/savers/dvd.lua", name = "dvd", wake = { "key" } })
+  check.eq(calls.encoded, {
+    saver = root_dir .. "/lua/screensaver/savers/dvd.lua",
+    name = "dvd",
+    wake = { "key" },
+    place = { session = "session:a", window = "window:a1", focused = "block:shell" },
+  })
 end)
 
 check.test("start gives the pane up, so that the app can size it", function()
@@ -265,6 +306,290 @@ check.test("a window that already shows a saver keeps it", function()
   local result = run("screensaver_start", { session_id = "session:b" })
   check.eq(result, { saver = "dvd", block_id = "block:saver-b", already = true })
   check.eq(#called("session.new_layer"), 0)
+end)
+
+-- Two panes side by side in session:a, with the focus on the right.
+local function split()
+  world.views["session:a"].windows[1] = {
+    window_id = "window:a1",
+    focused_block_id = "block:right",
+    layers = {
+      {
+        kind = "tiled",
+        blocks = { { block_id = "block:left" }, { block_id = "block:right" } },
+        layout = {
+          rect = { 0, 0, 1, 1 },
+          split = {
+            before = { rect = { 0, 0, 0.5, 1 }, block_id = "block:left" },
+            after = { rect = { 0.5, 0, 0.5, 1 }, block_id = "block:right" },
+          },
+        },
+      },
+    },
+  }
+end
+
+check.test("with cover = panes, start opens a saver over each pane, and focuses one", function()
+  reset()
+  setup({ cover = "panes", saver = { "dvd", "fire" } })
+  split()
+  local result = run("screensaver_start")
+  local layers = called("session.new_layer")
+  check.eq({ #layers, layers[1].bounds, layers[2].bounds }, { 2, { 0, 0, 0.5, 1 }, { 0.5, 0, 0.5, 1 } })
+  check.eq({ layers[1].focus, layers[2].focus }, { false, true })
+  check.eq(#called("session.disown_block"), 2)
+  -- Each knows its window, to take the other with it when it wakes, and where the focus was.
+  check.eq(calls.encoded.place, { session = "session:a", window = "window:a1", focused = "block:right" })
+  check.eq({ result.block_id, result.saver }, { "block:new2", result.panes[2].saver })
+  local names = { result.panes[1].saver, result.panes[2].saver }
+  table.sort(names)
+  check.eq(names, { "dvd", "fire" })
+end)
+
+-- And a floating pane over those two, which is zoomed.
+local function zoom()
+  split()
+  world.views["session:a"].revision = 7
+  local window = world.views["session:a"].windows[1]
+  window.layers[2] = {
+    kind = "floating",
+    layer_id = "layer:notes",
+    layout = { rect = { 0.2, 0.2, 0.5, 0.5 }, block_id = "block:notes" },
+  }
+  window.focused_block_id, window.zoomed_block_id = "block:notes", "block:notes"
+  return window
+end
+
+check.test("a floating pane's zoom ends before savers open, since they are for the window without it", function()
+  reset()
+  setup({ cover = "panes", saver = "fire" })
+  local window = zoom()
+  local zoomed
+  world.on_open = function()
+    zoomed = zoomed or window.zoomed_block_id
+  end
+  run("screensaver_start")
+  check.eq({ #called("session.new_layer"), zoomed, #called("session.zoom_block") }, { 3, nil, 1 })
+  -- When it can't be ended, they would be in the wrong places. One that is already up doesn't hide
+  -- that, or take the focus, which would end the zoom after all.
+  for _, up in ipairs({ false, true }) do
+    reset()
+    setup({ cover = "panes", wake_all = false, saver = "fire" })
+    window = zoom()
+    if up then
+      window.layers[3] = saver_layer("block:saver")
+      window.layers[3].bounds = { 0, 0, 0.5, 1 }
+    end
+    world.unzoomable = true
+    check.raises(function()
+      run("screensaver_start")
+    end, "can't end the zoom: conflict")
+    check.eq({ #called("session.new_layer"), #called("session.focus_block") }, { 0, 0 })
+    check.eq(window.zoomed_block_id, "block:notes")
+  end
+end)
+
+check.test("each saver goes right in front of its pane, and behind what was in front of that", function()
+  reset()
+  setup({ cover = "panes", saver = "fire" })
+  zoom()
+  run("screensaver_start")
+  -- The last goes first, and the next one behind it.
+  check.eq(called("session.lower_layer"), {
+    { session_id = "session:a", layer_id = "layer:new2" },
+    { session_id = "session:a", layer_id = "layer:new" },
+  })
+  check.eq(called("session.raise_layer"), {
+    { session_id = "session:a", layer_id = "layer:new3", relative_layer_id = "layer:notes" },
+  })
+  -- Savers that can't be put there are up all the same, and whoever started them hears of it.
+  reset()
+  setup({ cover = "panes", saver = "fire" })
+  zoom()
+  world.unordered = true
+  local started = run("screensaver_start")
+  check.eq({ #started.panes, started.warning }, { 3, "can't put it behind what is in front of its pane: conflict" })
+  -- One over the whole window stays in front of it all.
+  reset()
+  setup({ saver = "fire" })
+  run("screensaver_start")
+  check.eq({ called("session.lower_layer"), called("session.raise_layer") }, { {}, {} })
+end)
+
+check.test("a floating pane is zoomed again when no saver could open", function()
+  local function fail(meanwhile)
+    reset()
+    setup({ cover = "panes", saver = "fire" })
+    local window = zoom()
+    function world.full()
+      meanwhile(window)
+    end
+    check.raises(function()
+      run("screensaver_start")
+    end, "no room")
+    return window.zoomed_block_id
+  end
+  check.eq(fail(function() end), "block:notes")
+  -- But not over what the person did since.
+  local since = fail(function()
+    local view = world.views["session:a"]
+    view.revision = view.revision + 1
+  end)
+  check.eq(since, nil)
+end)
+
+check.test("with wake_all = false, each saver goes back to the pane under it", function()
+  reset()
+  setup({ cover = "panes", wake_all = false })
+  split()
+  world.views["session:a"].windows[1].focused_block_id = "block:left"
+  run("screensaver_start")
+  -- The last one, over the right pane, whoever has the focus.
+  check.eq(calls.encoded.place, { session = "session:a", window = "window:a1", focused = "block:right", apart = true })
+end)
+
+check.test("when the saver that was to have the focus can't open, another gets it", function()
+  reset()
+  setup({ cover = "panes" })
+  split()
+  world.fails = 2
+  local result = run("screensaver_start")
+  check.eq({ result.block_id, #result.panes, world.focused }, { "block:new", 1, "block:new" })
+  reset()
+  setup({ cover = "panes" })
+  split()
+  world.fails = 1
+  check.eq({ run("screensaver_start").block_id, world.focused }, { "block:new2", nil })
+end)
+
+check.test("or one that was up before, and it is said when none can have it", function()
+  -- The right pane is bare and has the focus, and nothing opens over it.
+  local function refill()
+    reset()
+    setup({ cover = "panes", wake_all = false })
+    split()
+    local over_left = saver_layer("block:saver-l")
+    over_left.bounds = { 0, 0, 0.5, 1 }
+    world.views["session:a"].windows[1].layers[2] = over_left
+  end
+  refill()
+  world.fails = 1
+  local result = run("screensaver_start")
+  check.eq({ result.block_id, result.already, world.focused }, { "block:saver-l", true, "block:saver-l" })
+  -- The same when no saver could be made ready.
+  refill()
+  local function named(name, path)
+    return { { name = name, title = name, source = "option", path = path } }
+  end
+  local Pane, options = require("screensaver.pane"), require("screensaver").options
+  local panes, err = Pane.show("session:a", named("gone", "/nonexistent/gone.lua"), options, true)
+  panes = assert(panes)
+  check.eq({ #panes, panes[1].focus, world.focused, err ~= nil }, { 1, true, "block:saver-l", true })
+  refill()
+  world.fails, world.unfocusable = 1, true
+  check.raises(function()
+    run("screensaver_start")
+  end, "The screensaver is up, but no saver has the focus: not_found")
+end)
+
+check.test("a start says which savers were up already, and which has the focus", function()
+  reset()
+  setup({ cover = "panes", wake_all = false })
+  split()
+  local window = world.views["session:a"].windows[1]
+  local over_right = saver_layer("block:saver-r")
+  over_right.bounds = { 0.5, 0, 0.5, 1 }
+  window.layers[2] = over_right
+  window.focused_block_id = "block:saver-r"
+  local result = run("screensaver_start")
+  check.eq({ #called("session.new_layer"), called("session.new_layer")[1].focus }, { 1, false })
+  check.eq({ result.block_id, result.already, result.saver }, { "block:saver-r", true, nil })
+  check.eq(result.panes, {
+    { block_id = "block:saver-r", already = true },
+    { block_id = "block:new", saver = "dvd" },
+  })
+  -- With both up, a second start opens none, and points at the one with the focus.
+  local over_left = saver_layer("block:saver-l")
+  over_left.bounds = { 0, 0, 0.5, 1 }
+  table.insert(window.layers, 2, over_left)
+  check.eq(run("screensaver_start").block_id, "block:saver-r")
+  check.eq(#called("session.new_layer"), 1)
+end)
+
+check.test("a saver for another host is read once, before any opens", function()
+  reset()
+  local path = os.tmpname()
+  local file = assert(io.open(path, "w"))
+  file:write("return { frame = function() end }")
+  file:close()
+  setup({ cover = "panes", savers = { mine = path }, saver = "mine" })
+  split()
+  world.on_open = function()
+    os.remove(path)
+  end
+  local result = run("screensaver_start", { session_id = "session:a", server = "build" })
+  check.eq({ #result.panes, #called("session.new_layer") }, { 2, 2 })
+end)
+
+check.test("over panes, a program is followed by what a saver does on its way out", function()
+  reset()
+  setup({ cover = "panes", savers = { clock = { command = { "tty-clock", "-c" } } } })
+  split()
+  run("screensaver_start", nil, { name = "clock" })
+  local options = called("session.new_layer")[1].layout.block.options
+  local command = options.command
+  check.eq({ options.shell, command[1], command[2], command[4] }, { nil, "/bin/sh", "-c", "screensaver" })
+  check.eq({ command[5], command[6] }, { root_dir .. "/lua/screensaver/run.lua", "<json>" })
+  check.eq({ command[7], command[8], #command }, { "tty-clock", "-c", 8 })
+  check.eq({ calls.encoded.leave, calls.encoded.place.focused }, { true, "block:right" })
+end)
+
+check.test("over panes, only a program that can pause is told how it will be asked to", function()
+  reset()
+  setup({ cover = "panes" })
+  split()
+  local Pane, options = require("screensaver.pane"), require("screensaver").options
+  local savers = {
+    { name = "flight", title = "Flight", source = "option", command = { "flight" }, pause_file = true },
+    { name = "clock", title = "Clock", source = "option", command = { "clock" } },
+  }
+  local asked = 0
+  local function pause_path()
+    asked = asked + 1
+    return "/pause-" .. asked
+  end
+  local panes = assert(Pane.show("session:a", savers, options, false, nil, pause_path))
+  local layers = called("session.new_layer")
+  check.eq(layers[1].layout.block.options.env, { SCREENSAVER_PAUSE_FILE = "/pause-1" })
+  check.eq(
+    { panes[1].pause_file, layers[2].layout.block.options.env, panes[2].pause_file, asked },
+    { "/pause-1", nil, nil, 1 }
+  )
+  -- Nor one on another host, or one that a person starts.
+  Pane.show("session:a", { savers[1] }, options, true, nil, pause_path)
+  Pane.show("session:a", { savers[1] }, options)
+  check.eq({ called("session.new_layer")[3].layout.block.options.env, asked }, { nil, 1 })
+end)
+
+check.test("a saver asked for by name goes over every pane", function()
+  reset()
+  setup({ cover = "panes", saver = "random" })
+  split()
+  check.eq(run("screensaver_start", nil, { name = "life" }).panes, {
+    { saver = "life", block_id = "block:new" },
+    { saver = "life", block_id = "block:new2" },
+  })
+end)
+
+check.test("a saver that can't be sent to another host leaves no pane without one", function()
+  reset()
+  setup({ cover = "panes", saver = { "dvd", "gone" }, savers = { gone = "/nonexistent/gone.lua" } })
+  split()
+  local there = { session_id = "session:a", origin = "palette", server = "ubuntu" }
+  check.eq(run("screensaver_start", there).panes, {
+    { saver = "dvd", block_id = "block:new" },
+    { saver = "dvd", block_id = "block:new2" },
+  })
 end)
 
 check.test("start says why it can't", function()
@@ -410,6 +735,7 @@ check.test("status shows a person what is set up", function()
   check.eq(status_shown({ idle_minutes = 1, saver = { "dvd", "fire" }, wake = { "key", "click" } }), {
     Starts = "After 1 minute idle",
     Saver = "At random from dvd, fire",
+    Covers = "The window",
     ["Wakes on"] = "key, click",
     ["Other hosts"] = "Only from the actions",
     Watcher = "Started, with its log in /nonexistent/screensaver-test/watcher.log",
@@ -418,6 +744,8 @@ check.test("status shows a person what is set up", function()
   local rows = status_shown({ watch = false, saver = "random" })
   check.eq({ rows.Starts, rows.Saver, rows.Watcher }, { "Only from the actions", "At random from every saver", "Off" })
   check.eq(status_shown({ idle_minutes = 2.5 }).Starts, "After 2.5 minutes idle")
+  check.eq(status_shown({ cover = "panes" }).Covers, "Each pane")
+  check.eq(status_shown({ wake = "click", wake_all = false })["Wakes on"], "click, each saver on its own")
   check.eq(status_shown({ hosts = { "build", "lab" } })["Other hosts"], "build, lab")
 end)
 

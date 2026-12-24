@@ -5,6 +5,7 @@
 -- Rex says which process is in a terminal's foreground, but never its arguments, which can hold
 -- secrets. Those are read from /proc where there is one, and from `ps` elsewhere. Windows has
 -- neither, so nothing is found there.
+local Layout = require("screensaver.layout")
 local Pane = require("screensaver.pane")
 local Platform = require("screensaver.platform")
 
@@ -249,7 +250,7 @@ end
 ---@return string[] block_ids
 function M.blocks(view, host_id)
   local savers = {}
-  for _, pane in ipairs(Pane.find(view)) do
+  for _, pane in ipairs(Layout.find(view)) do
     savers[pane.block_id] = true
   end
   local found = {}

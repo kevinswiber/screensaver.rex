@@ -18,6 +18,7 @@ package.path = lua_dir .. "/?.lua;" .. lua_dir .. "/?/init.lua;" .. package.path
 
 local ByHand = require("screensaver.byhand")
 local Idle = require("screensaver.idle")
+local Layout = require("screensaver.layout")
 local Options = require("screensaver.options")
 local Pane = require("screensaver.pane")
 local Policy = require("screensaver.policy")
@@ -58,9 +59,13 @@ local function current()
 end
 
 local provider, why = Idle.pick(options, rex.exec)
-local state = Policy.new(options.idle_minutes * 60)
+local state = Policy.new(options.idle_minutes * 60, not options.wake_all)
 -- The session each showing saver is in, by block ID.
 local sessions = {}
+-- Whether savers wake apart, over panes that people work beside, and the pane each one covers and
+-- what is known of it. See `Layout.moved`.
+local follows = options.cover == "panes" and not options.wake_all
+local covers, holds = {}, {}
 local viewers
 local pause_unseen = options.pause_unseen and not options.observe_viewers
 if (options.observe_viewers or options.pause_unseen) and options.sessions == "attached" then
@@ -72,7 +77,25 @@ local function forget(block_id)
   if viewers then
     viewers.remove(sessions[block_id], block_id)
   end
-  sessions[block_id] = nil
+  sessions[block_id], covers[block_id], holds[block_id] = nil, nil, nil
+end
+
+---Stop if a newer watcher has taken over. Until this one looks, it still hears of events, and by its
+---own options it could close savers that the new one's leave up.
+---@return boolean retired
+local function retired()
+  if current() then
+    return false
+  end
+  if viewers then
+    -- Nobody would renew or release what this one asked of its savers.
+    for block_id, session_id in pairs(sessions) do
+      viewers.remove(session_id, block_id)
+    end
+  end
+  say("replaced by a newer watcher")
+  rex.stop(0)
+  return true
 end
 
 ---@param session_id string
@@ -82,10 +105,39 @@ local function track(session_id, block_id)
   Policy.shown(state, block_id, os.time())
 end
 
+-- How long a dragged saver has to be left alone before it goes back over its pane, in seconds.
+local SETTLED = 0.4
+local settling = {} ---@type table<string, table> The timer for that, by session.
+
+---Keep the savers in a session over their panes, and again once nobody drags one any more.
+---@param session_id string
+---@param retries? integer How often to try again if the session can't be looked at.
+local function follow(session_id, retries)
+  local dragging = Pane.follow(session_id, options, covers, holds, not settling[session_id])
+  if dragging then
+    retries = 5
+  elseif dragging == nil and retries and retries > 0 then
+    retries = retries - 1
+  else
+    return
+  end
+  if settling[session_id] then
+    settling[session_id]:cancel()
+  end
+  settling[session_id] = rex.after(SETTLED, function()
+    settling[session_id] = nil
+    if not retired() then
+      follow(session_id, retries)
+    end
+  end)
+end
+
 -- Other hosts' savers stay up while this file holds the token they were started with. See host.lua.
 local hosts_file = options.state_dir .. "/hosts.token"
 -- What the policy knows those savers as, since none of their blocks are on this server.
 local HOSTS = "hosts"
+-- When other hosts were last asked for savers that wake apart. Those are on their own once they are up.
+local hosts_asked
 local host_script = lua_dir .. "/screensaver/host.lua"
 -- The script that shows savers on each other host, by the host's label, and whether it has shown any.
 local host_scripts = {} ---@type table<string, { handle: table, shown: boolean }>
@@ -150,11 +202,15 @@ local function show_on_hosts()
     say("can't start savers on other hosts: " .. tostring(err))
     return
   end
-  Policy.shown(state, HOSTS, os.time())
-  local name = Registry.choose_portable(options, rex.exec, math.random)
+  if options.wake_all then
+    Policy.shown(state, HOSTS, os.time())
+  else
+    hosts_asked = os.time()
+  end
+  local names = Registry.choose_portable(options, rex.exec, math.random)
   for _, host in ipairs(options.hosts) do
     host_scripts[host] = start_host(host, {
-      saver = name,
+      savers = names,
       options = options,
       platform = platform,
       label = label,
@@ -203,11 +259,17 @@ local function wake()
   end
 end
 
+---@return string path A file of its own for a program to be paused by. See pause.lua.
+local function pause_path()
+  return options.state_dir .. "/pause-" .. Token.new()
+end
+
 local function show()
-  local name = Registry.choose(options, rex.exec, math.random)
-  local saver, err = Registry.find(options, name or "")
-  if not saver then
-    say("can't start a saver: " .. tostring(err))
+  local savers, err = Registry.find_all(options, Registry.choose(options, rex.exec, math.random))
+  if err then
+    say("can't start a saver: " .. err)
+  end
+  if #savers == 0 then
     return
   end
   local ids
@@ -221,29 +283,30 @@ local function show()
     say("can't look for savers started by hand: " .. tostring(by_hand))
     by_hand = {}
   end
-  local shown, left = 0, 0
+  local covered, shown, left = 0, 0, 0
   for _, session_id in ipairs(ids) do
     if by_hand[session_id] then
       left = left + 1
     else
-      local pane
-      local path
-      if viewers and pause_unseen and saver.command and saver.pause_file then
-        path = options.state_dir .. "/pause-" .. Token.new()
-      end
-      pane, err = Pane.show(session_id, saver, options, false, path)
-      if pane and pane.block_id then
+      local panes
+      panes, err = Pane.show(session_id, savers, options, false, covers, viewers and pause_unseen and pause_path or nil)
+      local before = shown
+      for _, pane in ipairs(panes or {}) do
         track(session_id, pane.block_id)
-        if viewers and not pane.already and (path or options.observe_viewers) then
-          viewers.add(session_id, pane.block_id, path)
+        covers[pane.block_id] = pane.covers or covers[pane.block_id]
+        if viewers and not pane.already and (pane.pause_file or options.observe_viewers) then
+          viewers.add(session_id, pane.block_id, pane.pause_file)
         end
-        shown = shown + 1
-      elseif not pane and err ~= Pane.NO_WINDOW then
-        say("can't show " .. saver.name .. " in " .. session_id .. ": " .. tostring(err))
+        shown = shown + (pane.already and 0 or 1)
+      end
+      covered = covered + (shown > before and 1 or 0)
+      if err and err ~= Pane.NO_WINDOW then
+        say("can't show a saver in " .. session_id .. ": " .. err)
       end
     end
   end
-  local message = "idle: started " .. saver.name .. " in " .. shown .. " session(s)"
+  local started = options.cover == "panes" and shown .. " saver(s)" or savers[1].name
+  local message = "idle: started " .. started .. " in " .. covered .. " session(s)"
   if left > 0 then
     message = message .. ", and left " .. left .. " where a saver runs already"
   end
@@ -294,6 +357,11 @@ local function act()
       say("can't read the idle time: " .. tostring(err))
     end
   end
+  if hosts_asked and idle and idle < os.time() - hosts_asked - Policy.WAKE_MARGIN then
+    -- The person is back, so a host that is still being reached needn't start any.
+    hosts_asked = nil
+    os.remove(hosts_file)
+  end
   local action, delay = Policy.tick(state, idle, os.time(), waking)
   if action == "show" then
     show()
@@ -306,14 +374,7 @@ end
 
 function look()
   timer = nil
-  if not current() then
-    if viewers then
-      for block, session in pairs(sessions) do
-        viewers.remove(session, block)
-      end
-    end
-    say("replaced by a newer watcher")
-    rex.stop(0)
+  if retired() then
     return
   end
   local ok, delay = pcall(act)
@@ -326,15 +387,18 @@ end
 
 rex.on("block_created", function(ctx, event)
   local session_id = event.session_id or ctx.session_id
-  if event.label == Pane.LABEL and event.block_id and session_id then
+  if event.label == Layout.LABEL and event.block_id and session_id and not retired() then
     track(session_id, event.block_id)
+    if follows then
+      follow(session_id)
+    end
     -- A saver is up, so look for the person coming back.
     schedule(Policy.SHOWING_DELAY)
   end
 end)
 
 rex.on("block_closed", function(_, event)
-  if event.block_id and sessions[event.block_id] then
+  if event.block_id and sessions[event.block_id] and not retired() then
     forget(event.block_id)
     if Policy.closed(state, event.block_id, event.reason) then
       -- Someone touched one saver, so the person is back for all of them.
@@ -342,6 +406,20 @@ rex.on("block_closed", function(_, event)
     end
   end
 end)
+
+if follows then
+  rex.on("session_view_changed", function(ctx, event)
+    local session_id = event.session_id or ctx.session_id
+    for _, with_saver in pairs(sessions) do
+      if session_id and with_saver == session_id then
+        if not retired() then
+          follow(session_id)
+        end
+        return
+      end
+    end
+  end)
+end
 
 say(
   "watching: idle "
@@ -351,14 +429,21 @@ say(
     .. " min"
 )
 
--- The ones on other hosts belong to the watcher before this one. Without the file they close.
-os.remove(hosts_file)
-
 -- In a timer, since Rex only lets a script at the sessions once the script has loaded.
 rex.after(0, function()
+  if retired() then
+    return
+  end
+  -- The savers on other hosts belong to the watcher before this one. Without the file they close.
+  os.remove(hosts_file)
   -- Savers already showing, from before this watcher started.
+  local followed = {}
   for _, pane in ipairs(Pane.showing()) do
     track(pane.session_id, pane.block_id)
+    if follows and not followed[pane.session_id] then
+      followed[pane.session_id] = true
+      follow(pane.session_id)
+    end
   end
   schedule(1)
 end)

@@ -18,11 +18,13 @@ M.MAX_DELAY = 30
 ---@field showing table<string, number> When each saver block appeared, by block ID.
 ---@field count integer How many savers are showing.
 ---@field looked? number When `waking` last answered.
+---@field apart boolean Whether each saver wakes on its own, when it is touched.
 
 ---@param threshold number
+---@param apart? boolean
 ---@return ScreensaverPolicy
-function M.new(threshold)
-  return { threshold = threshold, armed = true, showing = {}, count = 0 }
+function M.new(threshold, apart)
+  return { threshold = threshold, armed = true, showing = {}, count = 0, apart = apart or false }
 end
 
 ---A saver appeared.
@@ -48,7 +50,7 @@ function M.closed(state, block_id, reason)
   end
   state.showing[block_id] = nil
   state.count = state.count - 1
-  return reason == "exit" and state.count > 0
+  return reason == "exit" and state.count > 0 and not state.apart
 end
 
 ---Whether there has been input since a saver appeared.
@@ -75,7 +77,9 @@ end
 ---@return "show"|"wake"|nil action
 ---@return number delay Seconds until the next look.
 function M.tick(state, idle, now, waking)
-  if state.count > 0 then
+  -- Savers that wake apart see to that themselves, and don't keep more from starting: the panes that
+  -- the person has been using since are bare.
+  if state.count > 0 and not state.apart then
     if idle and waking and touched(state, idle, now) then
       local new = not state.looked or idle <= now - state.looked + M.LOOK_MARGIN
       idle = new and waking() or nil
