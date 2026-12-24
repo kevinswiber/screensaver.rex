@@ -1,11 +1,12 @@
 -- Shows savers in the sessions of another host while the person at this machine is away. The
 -- watcher starts one for each host in the `hosts` option:
 --
---   rex -S HOST do host.lua --all --args '{"saver": ..., "file": ..., "token": ..., "options": { ... }}'
+--   rex -S HOST do host.lua --all --args '{"savers": ..., "file": ..., "token": ..., "options": { ... }}'
 --
 -- It runs here, and its calls go to that host. The savers stay up for as long as the file holds
 -- the token. Whoever sees the person come back, the watcher or any host, removes the file, and
--- that closes the savers everywhere.
+-- that closes the savers everywhere. With `wake_all = false` they stay up until each is touched, so
+-- this only opens them.
 
 local here = debug.getinfo(1, "S").source:gsub("^@", "")
 if package.config:sub(1, 1) == "\\" then
@@ -38,7 +39,7 @@ local function away()
 end
 
 rex.on("block_closed", function(_, event)
-  if not (event.block_id and showing[event.block_id]) then
+  if not (options.wake_all and event.block_id and showing[event.block_id]) then
     return
   end
   showing[event.block_id] = nil
@@ -55,17 +56,21 @@ rex.on("block_closed", function(_, event)
 end)
 
 local function show()
-  local saver = assert(Registry.find(options, args.saver))
+  -- A watcher that was running when the plugin was updated names just one, as `saver`.
+  local savers, err = Registry.find_all(options, args.savers or { args.saver })
+  assert(#savers > 0, err)
   for _, session_id in ipairs(assert(Pane.sessions(options, args.platform, args.label))) do
-    local pane, err = Pane.show(session_id, saver, options, true)
-    if pane and pane.block_id then
+    local panes
+    panes, err = Pane.show(session_id, savers, options, true)
+    for _, pane in ipairs(panes or {}) do
       if next(showing) == nil then
         -- The watcher reads this: from here on there is something to close.
         print("showing")
       end
       showing[pane.block_id] = session_id
-    elseif not pane and err ~= Pane.NO_WINDOW then
-      io.stderr:write("can't show " .. saver.name .. " in " .. session_id .. ": " .. tostring(err) .. "\n")
+    end
+    if err and err ~= Pane.NO_WINDOW then
+      io.stderr:write("can't show a saver in " .. session_id .. ": " .. err .. "\n")
     end
   end
 end
@@ -82,10 +87,13 @@ rex.after(0, function()
       io.stderr:write(tostring(err) .. "\n")
     end
   end
+  if not options.wake_all then
+    rex.stop(0)
+  end
 end)
 
 rex.every(0.5, function()
-  if next(showing) == nil or not away() then
+  if options.wake_all and (next(showing) == nil or not away()) then
     close_all()
     rex.stop(0)
   end

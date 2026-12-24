@@ -106,45 +106,84 @@ function M.names(options, exec)
   return names
 end
 
----The saver to start now, going by the `saver` option.
+---The names to start now, out of the ones that could be: one at random for a saver over the
+---window, or all of them, shuffled, for savers to hand out to its panes.
+---@param options ScreensaverOptions
+---@param names string[]
+---@param random fun(count: integer): integer `math.random`.
+---@return string[]
+local function draw(options, names, random)
+  if #names == 0 then
+    return {}
+  end
+  if options.cover ~= "panes" then
+    return { names[random(#names)] }
+  end
+  local shuffled = {}
+  for index, name in ipairs(names) do
+    shuffled[index] = name
+  end
+  for index = #shuffled, 2, -1 do
+    local other = random(index)
+    shuffled[index], shuffled[other] = shuffled[other], shuffled[index]
+  end
+  return shuffled
+end
+
+---Every name that the `saver` option allows.
+---@param options ScreensaverOptions
+---@param exec ScreensaverExec `rex.exec`.
+---@return string[]
+local function allowed(options, exec)
+  local wanted = options.saver
+  if wanted == "random" then
+    return M.names(options, exec)
+  end
+  return type(wanted) == "table" and wanted or { wanted }
+end
+
+---The savers to start now, going by the `saver` and `cover` options. See `draw`.
 ---@param options ScreensaverOptions
 ---@param exec ScreensaverExec `rex.exec`.
 ---@param random fun(count: integer): integer `math.random`.
----@return string? name
+---@return string[] names
 function M.choose(options, exec, random)
-  local wanted = options.saver
-  if type(wanted) == "table" then
-    return wanted[random(#wanted)]
-  end
-  if wanted == "random" then
-    local names = M.names(options, exec)
-    return names[random(#names)]
-  end
-  return wanted
+  return draw(options, allowed(options, exec), random)
 end
 
----The saver to start now in a session on another host. A command saver may not be installed
+---The savers to start now in a session on another host. A command saver may not be installed
 ---there, so it stands aside for one written in Lua, which can be sent.
 ---@param options ScreensaverOptions
 ---@param exec ScreensaverExec `rex.exec`.
 ---@param random fun(count: integer): integer `math.random`.
----@return string name
+---@return string[] names
 function M.choose_portable(options, exec, random)
-  local wanted = options.saver
-  local names
-  if wanted == "random" then
-    names = M.names(options, exec)
-  else
-    names = type(wanted) == "table" and wanted or { wanted }
-  end
   local portable = {}
-  for _, name in ipairs(names) do
+  for _, name in ipairs(allowed(options, exec)) do
     local saver = M.find(options, name)
     if saver and saver.path then
       portable[#portable + 1] = name
     end
   end
-  return #portable > 0 and portable[random(#portable)] or M.builtin[1]
+  return draw(options, #portable > 0 and portable or { M.builtin[1] }, random)
+end
+
+---Find savers by name, leaving out the ones that can't be found.
+---@param options ScreensaverOptions
+---@param names string[]
+---@return ScreensaverSaver[] savers
+---@return string? error What was wrong with one that was left out, or why there are none.
+function M.find_all(options, names)
+  local savers, failed = {}, nil
+  for _, name in ipairs(names) do
+    local saver, err = M.find(options, name)
+    savers[#savers + 1] = saver
+    failed = failed or err
+  end
+  if #names == 0 then
+    failed = "There are no savers to choose from"
+  end
+  return savers, failed
 end
 
 return M

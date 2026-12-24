@@ -1,6 +1,6 @@
 -- screensaver.rex: a screensaver for Rex. When you stop typing and moving the pointer, a
--- floating pane opens over each session you have open and a saver plays in it until you are
--- back. See README.md.
+-- floating pane opens over each session you have open, or over each of its panes, and a saver
+-- plays in it until you are back. See README.md.
 --
 --   require("screensaver").setup({ idle_minutes = 5, saver = "dvd" })
 
@@ -112,10 +112,12 @@ local function start_watcher()
   M.watcher = { started = handle ~= nil, error = err, log = state .. "/watcher.log" }
 end
 
----Start a saver over the session's active window.
+---Start a saver over the session's active window, or one over each of its panes.
 ---@param ctx RexContext
 ---@param name? string The saver, or the one the `saver` option picks.
----@return { saver: string, block_id: string, already?: boolean }
+---@return { saver?: string, block_id: string, already?: boolean, panes?: table[] } started The saver
+---  with the focus, and with `cover = "panes"` all of them. One that was up before has no name there,
+---  since nothing says which it is. Over a window, `saver` is then the one that would have started.
 local function start(ctx, name)
   -- Set when the session is on another host. This runs here all the same, and the app passes the
   -- calls on.
@@ -123,22 +125,37 @@ local function start(ctx, name)
   if not ctx.session_id then
     fail("The screensaver needs a session to show in")
   end
+  local names = { name }
   if not name then
     local pick = remote and Registry.choose_portable or Registry.choose
-    name = pick(M.options, rex.exec, math.random)
+    names = pick(M.options, rex.exec, math.random)
   end
-  local saver, err = Registry.find(M.options, name or "")
-  if not saver then
+  local savers, err = Registry.find_all(M.options, names)
+  if #savers == 0 then
     fail(tostring(err))
   end
-  ---@cast saver ScreensaverSaver
-  local pane
-  pane, err = Pane.show(ctx.session_id, saver, M.options, remote)
-  if not pane then
+  local panes
+  panes, err = Pane.show(ctx.session_id, savers, M.options, remote)
+  if not panes then
     fail("Could not start the screensaver: " .. tostring(err))
   end
-  ---@cast pane -nil
-  return { saver = saver.name, block_id = pane.block_id, already = pane.already }
+  ---@cast panes -nil
+  local main = panes[1]
+  local all = {}
+  for index, pane in ipairs(panes) do
+    main = pane.focus and pane or main
+    all[index] = { saver = pane.saver, block_id = pane.block_id, already = pane.already }
+  end
+  if err and not main.focus then
+    -- One that was left out doesn't matter while another is up to take the key that wakes it.
+    fail("The screensaver is up, but " .. err)
+  end
+  return {
+    saver = main.saver or M.options.cover == "window" and savers[1].name or nil,
+    block_id = main.block_id,
+    already = main.already,
+    panes = M.options.cover == "panes" and all or nil,
+  }
 end
 
 ---Every saver, with where it comes from.
@@ -216,12 +233,17 @@ local function status_rows(showing)
   return {
     { id = "starts", title = "Starts", subtitle = starts },
     { id = "saver", title = "Saver", subtitle = saver },
+    { id = "cover", title = "Covers", subtitle = options.cover == "panes" and "Each pane" or "The window" },
     {
       id = "hosts",
       title = "Other hosts",
       subtitle = #options.hosts > 0 and table.concat(options.hosts, ", ") or "Only from the actions",
     },
-    { id = "wakes", title = "Wakes on", subtitle = table.concat(options.wake, ", ") },
+    {
+      id = "wakes",
+      title = "Wakes on",
+      subtitle = table.concat(options.wake, ", ") .. (options.wake_all and "" or ", each saver on its own"),
+    },
     { id = "watcher", title = "Watcher", subtitle = watcher },
     { id = "showing", title = "Showing now", subtitle = #showing == 0 and "None" or tostring(#showing) },
   }
@@ -234,7 +256,7 @@ function M.setup(opts)
   rex.action({
     name = "screensaver_start",
     title = "Start Screensaver",
-    description = "Open a saver in a floating pane over this window",
+    description = "Open a saver in a floating pane over this window, or over each of its panes",
     category = "Screensaver",
     keywords = "screen saver idle lock dvd float",
     args = { name = "string?" },

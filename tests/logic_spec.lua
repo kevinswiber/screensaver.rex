@@ -15,9 +15,9 @@ local Idle = require("screensaver.idle")
 local Input = require("screensaver.input")
 local Kit = require("screensaver.kit")
 local Options = require("screensaver.options")
-local Pane = require("screensaver.pane")
 local Platform = require("screensaver.platform")
 local Policy = require("screensaver.policy")
+local Layout = require("screensaver.layout")
 local Registry = require("screensaver.registry")
 local Screen = require("screensaver.screen")
 local Tty = require("screensaver.tty")
@@ -474,6 +474,19 @@ check.test("a saver that someone touched takes the others with it", function()
   check.eq(state.count, 0)
 end)
 
+check.test("savers that wake apart leave each other up, and more start once idle again", function()
+  local state = Policy.new(300, true)
+  check.eq((Policy.tick(state, 300, 1000)), "show")
+  Policy.shown(state, "block:a", 1000)
+  Policy.shown(state, "block:b", 1000)
+  check.eq((Policy.tick(state, 400, 1100)), nil)
+  -- Someone is back, and touches one.
+  check.eq((Policy.tick(state, 1, 1200)), nil)
+  check.eq(Policy.closed(state, "block:a", "exit"), false)
+  check.eq((Policy.tick(state, 200, 1400)), nil)
+  check.eq((Policy.tick(state, 300, 1500)), "show")
+end)
+
 check.test("a saver closed by request, or a block that isn't a saver, wakes nothing", function()
   local state = Policy.new(300)
   Policy.shown(state, "block:a", 1000)
@@ -645,6 +658,7 @@ end)
 check.test("the defaults start the DVD saver after five minutes, over the whole window", function()
   local resolved = Options.resolve()
   check.eq({ resolved.idle_minutes, resolved.saver, resolved.bounds }, { 5, "dvd", { 0, 0, 1, 1 } })
+  check.eq({ resolved.cover, resolved.wake_all }, { "window", true })
   check.eq({ resolved.idle, resolved.sessions, resolved.watch, resolved.key }, { "auto", "attached", true, false })
 end)
 
@@ -672,6 +686,12 @@ check.test("a typo is an error that names the option", function()
   check.raises(function()
     Options.resolve({ sessions = "some" })
   end, "the sessions option must be")
+  check.raises(function()
+    Options.resolve({ cover = "tabs" })
+  end, 'the cover option must be "window" or "panes"')
+  check.raises(function()
+    Options.resolve({ wake_all = "no" })
+  end, "the wake_all option must be true or false")
   check.raises(function()
     Options.resolve({ hosts = "build" })
   end, "the hosts option must be")
@@ -762,9 +782,35 @@ check.test("choose takes the option's saver, one of its list, or any saver at ra
   local function last(count)
     return count
   end
-  check.eq(Registry.choose(options({ saver = "pulse" }), exec, last), "pulse")
-  check.eq(Registry.choose(options({ saver = { "a", "b", "c" } }), exec, last), "c")
-  check.eq(Registry.choose(options({ saver = "random", savers = { zed = "z.lua" } }), exec, last), "zed")
+  check.eq(Registry.choose(options({ saver = "pulse" }), exec, last), { "pulse" })
+  check.eq(Registry.choose(options({ saver = { "a", "b", "c" } }), exec, last), { "c" })
+  check.eq(Registry.choose(options({ saver = "random", savers = { zed = "z.lua" } }), exec, last), { "zed" })
+end)
+
+check.test("savers for each pane are all of the ones to pick from, shuffled", function()
+  local function exec()
+    return { ok = false, stdout = "" }
+  end
+  local function first()
+    return 1
+  end
+  local list = { "a", "b", "c" }
+  check.eq(Registry.choose(options({ cover = "panes", saver = list }), exec, first), { "b", "c", "a" })
+  check.eq(list, { "a", "b", "c" }, "the option itself")
+  check.eq(Registry.choose(options({ cover = "panes", saver = "pulse" }), exec, first), { "pulse" })
+  local every = Registry.choose(options({ cover = "panes", saver = "random" }), exec, math.random)
+  table.sort(every)
+  check.eq(every, Registry.builtin)
+  local savers = { clock = { command = { "tty-clock" } } }
+  local sent = options({ cover = "panes", saver = { "fire", "clock", "life" }, savers = savers })
+  check.eq(Registry.choose_portable(sent, exec, first), { "life", "fire" })
+end)
+
+check.test("savers that can't be found are left out, and said", function()
+  local savers, err = Registry.find_all(options(), { "nope", "fire", "dvd" })
+  check.eq({ #savers, savers[1].name, savers[2].name }, { 2, "fire", "dvd" })
+  check.eq(err, 'There is no saver named "nope"')
+  check.eq({ Registry.find_all(options(), {}) }, { {}, "There are no savers to choose from" })
 end)
 
 check.test("another host gets a saver that can be sent there", function()
@@ -778,13 +824,13 @@ check.test("another host gets a saver that can be sent there", function()
   local function portable(saver)
     return Registry.choose_portable(options({ saver = saver, savers = savers }), exec, last)
   end
-  check.eq(portable("pipes"), "pipes")
-  check.eq(portable({ "fire", "clock" }), "fire")
-  check.eq(portable("clock"), "dvd")
-  check.eq(portable("random"), "starfield")
+  check.eq(portable("pipes"), { "pipes" })
+  check.eq(portable({ "fire", "clock" }), { "fire" })
+  check.eq(portable("clock"), { "dvd" })
+  check.eq(portable("random"), { "starfield" })
 end)
 
--- Pane.find
+-- Layout
 
 check.test("saver panes are the floating blocks with the saver's label", function()
   local view = {
@@ -800,8 +846,214 @@ check.test("saver panes are the floating blocks with the saver's label", functio
       { window_id = "window:2", layers = { { kind = "tiled" } } },
     },
   }
-  check.eq(Pane.find(view), { { block_id = "block:saver", layer_id = "layer:f", window_id = "window:1" } })
-  check.eq(Pane.find({}), {})
+  check.eq(Layout.find(view), { { block_id = "block:saver", layer_id = "layer:f", window_id = "window:1" } })
+  check.eq(Layout.find({}), {})
+end)
+
+-- A window with a pane on the left, two on the right, and one that floats over them.
+local function split_window()
+  return {
+    window_id = "window:1",
+    focused_block_id = "block:low",
+    layers = {
+      {
+        kind = "tiled",
+        layout = {
+          rect = { 0, 0, 1, 1 },
+          split = {
+            before = { rect = { 0, 0, 0.5, 1 }, block_id = "block:left" },
+            after = {
+              rect = { 0.5, 0, 0.5, 1 },
+              split = {
+                before = { rect = { 0.5, 0, 0.5, 0.25 }, block_id = "block:high" },
+                after = { rect = { 0.5, 0.25, 0.5, 0.75 }, block_id = "block:low" },
+              },
+            },
+          },
+        },
+      },
+      { kind = "floating", layout = { rect = { 0.25, 0.25, 0.5, 0.5 }, block_id = "block:notes" } },
+    },
+  }
+end
+
+check.test("one saver goes over the window, however it is split", function()
+  local whole = options({ bounds = { 0.1, 0.1, 0.8, 0.8 } })
+  check.eq(Layout.spots(split_window(), whole), { { bounds = { 0.1, 0.1, 0.8, 0.8 }, focus = true } })
+end)
+
+check.test("or one over each pane, from back to front, with the focus where it was", function()
+  check.eq(Layout.spots(split_window(), options({ cover = "panes" })), {
+    { bounds = { 0, 0, 0.5, 1 }, focus = false, block_id = "block:left" },
+    { bounds = { 0.5, 0, 0.5, 0.25 }, focus = false, block_id = "block:high" },
+    { bounds = { 0.5, 0.25, 0.5, 0.75 }, focus = true, block_id = "block:low" },
+    { bounds = { 0.25, 0.25, 0.5, 0.5 }, focus = false, block_id = "block:notes" },
+  })
+end)
+
+check.test("bounds are a part of each pane, and never reach past the window", function()
+  local spots = Layout.spots(split_window(), options({ cover = "panes", bounds = { 0.5, 0, 0.5, 1 } }))
+  check.eq({ spots[1].bounds, spots[2].bounds }, { { 0.25, 0, 0.25, 1 }, { 0.75, 0, 0.25, 0.25 } })
+  for parts = 1, 60 do
+    for part = 0, parts - 1 do
+      local rect = { part / parts, part / parts, 1 / parts, 1 / parts }
+      local window = { layers = { { kind = "tiled", layout = { rect = rect, block_id = "block:a" } } } }
+      local bounds = Layout.spots(window, options({ cover = "panes" }))[1].bounds
+      if bounds[1] + bounds[3] > 1 or bounds[2] + bounds[4] > 1 then
+        error("part " .. part .. " of " .. parts .. " reaches past the window")
+      end
+    end
+  end
+end)
+
+-- The panes that savers would go over, and which of those savers gets the focus.
+local function covered(window, opts, covers)
+  local found = {}
+  for index, spot in ipairs(Layout.spots(window, opts, covers)) do
+    found[index] = spot.block_id .. (spot.focus and " focused" or "")
+  end
+  return found
+end
+
+check.test("only what a zoomed pane leaves in sight gets a saver", function()
+  local panes = options({ cover = "panes" })
+  -- A floating pane covers everything.
+  local window = split_window()
+  window.focused_block_id, window.zoomed_block_id = "block:notes", "block:notes"
+  check.eq(Layout.spots(window, panes), { { bounds = { 0, 0, 1, 1 }, focus = true, block_id = "block:notes" } })
+  -- A tile covers the other tiles, and floating panes stay in front of it.
+  window = split_window()
+  window.zoomed_block_id, window.tiled_zoomed_block_id = "block:low", "block:low"
+  check.eq(covered(window, panes), { "block:low focused", "block:notes" })
+  check.eq(Layout.spots(window, panes)[1].bounds, { 0, 0, 1, 1 })
+  window.zoomed_block_id, window.focused_block_id = nil, "block:notes"
+  check.eq(covered(window, panes), { "block:low", "block:notes focused" })
+end)
+
+check.test("a minimized pane gets no saver, and some saver always has the focus", function()
+  local window = split_window()
+  window.layers[2].state = "minimized"
+  window.focused_block_id = "block:notes"
+  local spots = Layout.spots(window, options({ cover = "panes" }))
+  check.eq({ #spots, spots[1].focus, spots[2].focus, spots[3].focus }, { 3, true, false, false })
+  -- A window whose layers are empty still gets one.
+  local empty = { layers = { { kind = "tiled" } } }
+  check.eq(Layout.spots(empty, options({ cover = "panes" })), { { bounds = { 0, 0, 1, 1 }, focus = true } })
+end)
+
+-- Put a saver over a place in a window.
+local function put_saver(window, block_id, bounds)
+  window.layers[#window.layers + 1] = {
+    kind = "floating",
+    layer_id = "layer:" .. block_id,
+    bounds = bounds,
+    blocks = { { block_id = block_id, label = "Screensaver" } },
+    layout = { rect = bounds, block_id = block_id },
+  }
+end
+
+check.test("a window that shows a saver gets no more, unless they wake apart", function()
+  local window = split_window()
+  put_saver(window, "block:s1", { 0, 0, 0.5, 1 })
+  put_saver(window, "block:s2", { 0.5, 0.25, 0.5, 0.7499 })
+  check.eq(Layout.spots(window, options({ cover = "panes" })), {})
+  check.eq(Layout.spots(window, options({ wake_all = false })), {}, "one over the window")
+  local apart = options({ cover = "panes", wake_all = false })
+  local bare = {}
+  for index, spot in ipairs(Layout.spots(window, apart)) do
+    bare[index] = { spot.block_id, spot.focus }
+  end
+  -- Neither had the focus, and what does is covered, so the first of the new ones gets it.
+  check.eq(bare, { { "block:high", true }, { "block:notes", false } })
+  window.focused_block_id = "block:s2"
+  check.eq(Layout.spots(window, apart)[1].focus, false, "with the focus in a saver already")
+  put_saver(window, "block:s3", { 0.5, 0, 0.5, 0.25 })
+  put_saver(window, "block:s4", { 0.25, 0.25, 0.5, 0.5 })
+  check.eq(Layout.spots(window, apart), {})
+end)
+
+check.test("savers that wake apart follow their panes, and close with them", function()
+  local apart = options({ cover = "panes", wake_all = false })
+  local window, covers = split_window(), {}
+  put_saver(window, "block:s1", { 0, 0, 0.5, 1 })
+  put_saver(window, "block:s2", { 0.5, 0.25, 0.5, 0.75 })
+  put_saver(window, "block:lost", { 0.1, 0.1, 0.1, 0.1 })
+  check.eq(Layout.moved(window, apart, covers), {})
+  check.eq(covers, { ["block:s1"] = "block:left", ["block:s2"] = "block:low" })
+  -- The border between the two on the right moves up.
+  local right = window.layers[1].layout.split.after.split
+  right.before.rect, right.after.rect = { 0.5, 0, 0.5, 0.1 }, { 0.5, 0.1, 0.5, 0.9 }
+  check.eq(Layout.moved(window, apart, covers), {
+    { block_id = "block:s2", layer_id = "layer:block:s2", bounds = { 0.5, 0.1, 0.5, 0.9 } },
+  })
+  -- The pane below closes, and the one above gets its place.
+  window.layers[1].layout.split.after = { rect = { 0.5, 0, 0.5, 1 }, block_id = "block:high" }
+  check.eq(Layout.moved(window, apart, covers), { { block_id = "block:s2", layer_id = "layer:block:s2" } })
+  -- The pane on the left is zoomed, over all the others.
+  window.tiled_zoomed_block_id = "block:left"
+  check.eq(Layout.moved(window, apart, covers), {
+    { block_id = "block:s1", layer_id = "layer:block:s1", bounds = { 0, 0, 1, 1 } },
+    { block_id = "block:s2", layer_id = "layer:block:s2" },
+  })
+end)
+
+check.test("panes in the same place each keep a saver of their own", function()
+  local apart = options({ cover = "panes", wake_all = false })
+  local function stacked()
+    local window = split_window()
+    window.layers[2].layout.rect = { 0, 0, 0.5, 1 }
+    return window
+  end
+  local left = { 0, 0, 0.5, 1 }
+  -- One saver there leaves one of the two bare: the one in front, unless it is known to be covered.
+  local window = stacked()
+  put_saver(window, "block:s1", left)
+  check.eq(covered(window, apart), { "block:high", "block:low focused", "block:notes" })
+  check.eq(
+    covered(window, apart, { ["block:s1"] = "block:notes" }),
+    { "block:left", "block:high", "block:low focused" }
+  )
+  -- With both up, the floating pane takes only its own saver with it.
+  put_saver(window, "block:s2", left)
+  local covers = {}
+  check.eq(Layout.moved(window, apart, covers), {})
+  check.eq(covers, { ["block:s1"] = "block:left", ["block:s2"] = "block:notes" })
+  window.layers[2].layout.rect = { 0, 0, 0.25, 1 }
+  check.eq(Layout.moved(window, apart, covers), {
+    { block_id = "block:s2", layer_id = "layer:block:s2", bounds = { 0, 0, 0.25, 1 } },
+  })
+  table.remove(window.layers, 2)
+  check.eq(Layout.moved(window, apart, covers), { { block_id = "block:s2", layer_id = "layer:block:s2" } })
+end)
+
+check.test("a saver whose pane was split is still a saver, and isn't resized under the other half", function()
+  local window = split_window()
+  put_saver(window, "block:s1", { 0, 0, 0.5, 1 })
+  local layer = window.layers[3]
+  table.insert(layer.blocks, 1, { block_id = "block:new", label = "shell" })
+  layer.layout = {
+    rect = { 0, 0, 0.5, 1 },
+    split = {
+      before = { rect = { 0, 0, 0.25, 1 }, block_id = "block:new" },
+      after = { rect = { 0.25, 0, 0.25, 1 }, block_id = "block:s1" },
+    },
+  }
+  check.eq(Layout.spots(window, options()), {})
+  check.eq(Layout.spots(window, options({ cover = "panes" })), {})
+  local apart, covers = options({ cover = "panes", wake_all = false }), {}
+  check.eq(covered(window, apart, covers), { "block:high", "block:low focused", "block:notes", "block:new" })
+  check.eq(covers, { ["block:s1"] = "block:left" })
+  window.layers[1].layout.split.before.rect = { 0, 0, 0.4, 1 }
+  check.eq(Layout.moved(window, apart, covers), {})
+end)
+
+check.test("a zoomed saver changes nothing for the others", function()
+  local apart = options({ cover = "panes", wake_all = false })
+  local window = split_window()
+  put_saver(window, "block:s1", { 0, 0, 0.5, 1 })
+  window.focused_block_id, window.zoomed_block_id = "block:s1", "block:s1"
+  check.eq(Layout.moved(window, apart, {}), {})
+  check.eq(covered(window, apart), { "block:high", "block:low", "block:notes" })
 end)
 
 -- The DVD saver

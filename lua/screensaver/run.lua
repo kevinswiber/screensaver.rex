@@ -83,6 +83,25 @@ end
 ---@field background? integer The color behind the saver, 0xRRGGBB. Left out, the terminal's own.
 
 local args = rex.args or {}
+-- The pane's own ID, when this runs in one.
+local block_id = os.getenv("REX_BLOCK") or ""
+-- Only looked for in a saver's own pane. A watcher that was running when the plugin was updated reads
+-- this file anew, and sends it to other hosts without the modules that came with it.
+local Leave = args.place and require("screensaver.leave")
+
+-- Savers that start together, one over each pane, would all play alike from the time alone. Before
+-- the saver loads, since it may use a random number then.
+math.randomseed(os.time() + (tonumber(block_id:sub(-6), 16) or 0))
+
+if args.leave then
+  -- Some other program was the saver, and has ended. Only what comes after is left to do.
+  rex.after(0, function()
+    pcall(Leave, args.place, block_id)
+    rex.stop(0)
+  end)
+  return
+end
+
 local saver, failed ---@type ScreensaverSaverModule?, string?
 if type(args.saver) == "string" and args.saver ~= "" then
   saver, failed = load_saver(args.saver)
@@ -99,8 +118,6 @@ end
 
 local fps = type(saver.fps) == "number" and math.max(1, math.min(60, saver.fps)) or DEFAULT_FPS
 local grace_frames = math.ceil(GRACE_SECONDS * fps)
-
-math.randomseed(os.time())
 
 local out = io.stdout
 ---@param text string
@@ -145,11 +162,16 @@ local function pane_color(background)
   return string.format("\27]11;rgb:%02x/%02x/%02x\27\\", Kit.rgb(background))
 end
 
-local function stop()
+---@param clicked? boolean Whether a click closes the saver.
+local function stop(clicked)
   if stopping then
     return
   end
   stopping = true
+  if Leave then
+    -- Whatever comes of it, this one has to close.
+    pcall(Leave, args.place, block_id, clicked)
+  end
   write(pane_color(nil) .. LEAVE)
   if reader then
     reader:kill()
@@ -183,7 +205,7 @@ local function handle(events)
         end
       elseif wakes[event.type] or (failed and event.type == "key") then
         -- A saver that failed says to press a key, so a key closes it whatever the option says.
-        return stop()
+        return stop(event.type == "click")
       end
     end
   end
