@@ -60,6 +60,19 @@ local provider, why = Idle.pick(options, rex.exec)
 local state = Policy.new(options.idle_minutes * 60)
 -- The session each showing saver is in, by block ID.
 local sessions = {}
+local viewers
+local pause_unseen = options.pause_unseen and not options.observe_viewers
+if (options.observe_viewers or options.pause_unseen) and options.sessions == "attached" then
+  local signal = pause_unseen and require("screensaver.pause").new(say) or nil
+  viewers = require("screensaver.viewers").new(say, current, signal)
+end
+
+local function forget(block_id)
+  if viewers then
+    viewers.remove(sessions[block_id], block_id)
+  end
+  sessions[block_id] = nil
+end
 
 ---@param session_id string
 ---@param block_id string
@@ -178,9 +191,12 @@ end
 local function wake()
   wake_hosts()
   for block_id, session_id in pairs(sessions) do
+    if viewers then
+      viewers.remove(session_id, block_id)
+    end
     if not Pane.close(session_id, block_id) then
       -- Already gone, and its block_closed isn't coming.
-      sessions[block_id] = nil
+      forget(block_id)
       Policy.closed(state, block_id)
     end
   end
@@ -201,9 +217,16 @@ local function show()
   local shown = 0
   for _, session_id in ipairs(ids) do
     local pane
-    pane, err = Pane.show(session_id, saver, options)
+    local path
+    if viewers and pause_unseen and saver.command and saver.pause_file then
+      path = options.state_dir .. "/pause-" .. Token.new()
+    end
+    pane, err = Pane.show(session_id, saver, options, false, path)
     if pane and pane.block_id then
       track(session_id, pane.block_id)
+      if viewers and not pane.already and (path or options.observe_viewers) then
+        viewers.add(session_id, pane.block_id, path)
+      end
       shown = shown + 1
     elseif not pane and err ~= Pane.NO_WINDOW then
       say("can't show " .. saver.name .. " in " .. session_id .. ": " .. tostring(err))
@@ -269,6 +292,11 @@ end
 function look()
   timer = nil
   if not current() then
+    if viewers then
+      for block, session in pairs(sessions) do
+        viewers.remove(session, block)
+      end
+    end
     say("replaced by a newer watcher")
     rex.stop(0)
     return
@@ -292,7 +320,7 @@ end)
 
 rex.on("block_closed", function(_, event)
   if event.block_id and sessions[event.block_id] then
-    sessions[event.block_id] = nil
+    forget(event.block_id)
     if Policy.closed(state, event.block_id, event.reason) then
       -- Someone touched one saver, so the person is back for all of them.
       wake()

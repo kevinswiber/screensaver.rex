@@ -14,6 +14,7 @@ M.builtin = { "dvd", "fire", "life", "matrix", "pipes", "starfield" }
 ---@field title string
 ---@field source "option"|"dir"|"builtin"
 ---@field path? string A Lua saver's file.
+---@field pause_file? boolean Accepts SCREENSAVER_PAUSE_FILE.
 ---@field command? string[] Any other program, and its arguments.
 
 ---@param path string
@@ -50,6 +51,7 @@ function M.find(options, name)
       source = "option",
       path = entry.path and Options.expand(entry.path) or nil,
       command = entry.command,
+      pause_file = entry.pause_file,
     }
   end
   if options.dir and readable(options.dir .. "/" .. name .. ".lua") then
