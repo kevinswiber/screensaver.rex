@@ -199,4 +199,37 @@ expect "which is no saver" "$(savers | grep -c "$(focused)")" "0"
 act screensaver_stop >/dev/null
 until_count 0
 
+# Rex ends a floating pane's zoom when a saver takes the focus, so what the zoom hid is covered too.
+cat > "$base/float.lua" <<'LUA'
+local view = rex.session.view()
+local made = assert(rex.call("session.new_layer", {
+  session_id = view.session_id,
+  window_id = view.active_window_id,
+  bounds = { 0.25, 0.25, 0.5, 0.5 },
+  focus = true,
+  layout = rex.layout.block({
+    flavor = "com.superlogical.terminal.shell",
+    options = { shell = "none", command = { "/bin/sleep", "3600" } },
+  }),
+}))
+print(made.block_ids[1])
+LUA
+here
+float=$(rex_ do -s "$session" "$base/float.lua" 2>/dev/null | grep -o 'block:[0-9a-f-]*' | head -n 1)
+rex_ api call -s "$session" session.zoom_block "{\"block_id\": \"$float\", \"zoom\": true}" >/dev/null
+expect "a floating pane is zoomed" \
+  "$(rex_ api call -s "$session" session.view | jq -r '.windows[].zoomed_block_id')" "$float"
+sleep 2
+away
+until_count 3
+sleep 2
+expect "its saver goes where it is without the zoom, and the rest get theirs" \
+  "$(places)" "[[0,0,0.5,1],[0.5,0,0.5,1],[0.25,0.25,0.5,0.5]]"
+over_float=$(focused)
+until_screen "$over_float" VIDEO
+sleep 1
+rex_ send -s "$session" -b "$over_float" x >/dev/null
+until_count 2
+expect "and gives it back the focus" "$(saver_count) $(focused)" "2 $float"
+
 finish panes

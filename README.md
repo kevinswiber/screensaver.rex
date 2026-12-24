@@ -128,7 +128,7 @@ opts = { cover = "panes", saver = "random" }
 
 - When `saver` is `"random"` or a list, the savers are shuffled and dealt out to the panes, starting over when they run out. With one name, every pane gets that saver, each playing its own way.
 - They wake together, unless you [say otherwise](#savers-that-wake-on-their-own). Touching one closes them all, and the focus goes back to the pane you were in.
-- Your own floating panes get savers too, unless they are minimized. The panes hidden behind a zoomed one get none.
+- Your own floating panes get savers too, unless they are minimized. The panes hidden behind a zoomed one get none, but a floating pane goes back to its own size first, since Rex ends its zoom when a saver takes the focus.
 - Each saver is a program of its own, so a window with many panes takes more of the CPU.
 - `dvd` needs a pane larger than its logo, which is 25 columns by 9 rows. In a smaller one the logo is cut off and stays put.
 - On Windows, or started by hand on another host, a saver that is a [program](#any-terminal-program) relies on the watcher to close the others. Where there is none, quitting it closes only that one. **Stop Screensaver** closes the rest.

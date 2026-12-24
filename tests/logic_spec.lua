@@ -917,15 +917,19 @@ end
 
 check.test("only what a zoomed pane leaves in sight gets a saver", function()
   local panes = options({ cover = "panes" })
-  -- A floating pane covers everything.
+  -- A floating pane covers everything, but only until a saver has the focus. So they all get one.
   local window = split_window()
   window.focused_block_id, window.zoomed_block_id = "block:notes", "block:notes"
-  check.eq(Layout.spots(window, panes), { { bounds = { 0, 0, 1, 1 }, focus = true, block_id = "block:notes" } })
+  check.eq(covered(window, panes), { "block:left", "block:high", "block:low", "block:notes focused" })
+  local spots, zoomed = Layout.spots(window, panes)
+  check.eq({ spots[4].bounds, zoomed }, { { 0.25, 0.25, 0.5, 0.5 }, "block:notes" })
+  check.eq(select(2, Layout.spots(window, options({}))), nil)
   -- A tile covers the other tiles, and floating panes stay in front of it.
   window = split_window()
   window.zoomed_block_id, window.tiled_zoomed_block_id = "block:low", "block:low"
   check.eq(covered(window, panes), { "block:low focused", "block:notes" })
-  check.eq(Layout.spots(window, panes)[1].bounds, { 0, 0, 1, 1 })
+  spots, zoomed = Layout.spots(window, panes)
+  check.eq({ spots[1].bounds, zoomed == nil }, { { 0, 0, 1, 1 }, true })
   window.zoomed_block_id, window.focused_block_id = nil, "block:notes"
   check.eq(covered(window, panes), { "block:low", "block:notes focused" })
 end)
@@ -993,6 +997,12 @@ check.test("savers that wake apart follow their panes, and close with them", fun
   window.tiled_zoomed_block_id = "block:left"
   check.eq(Layout.moved(window, apart, covers), {
     { block_id = "block:s1", layer_id = "layer:block:s1", bounds = { 0, 0, 1, 1 } },
+    { block_id = "block:s2", layer_id = "layer:block:s2" },
+  })
+  -- And then a floating one, which is in front of that too.
+  window.tiled_zoomed_block_id, window.zoomed_block_id = nil, "block:notes"
+  check.eq(Layout.moved(window, apart, covers), {
+    { block_id = "block:s1", layer_id = "layer:block:s1" },
     { block_id = "block:s2", layer_id = "layer:block:s2" },
   })
 end)

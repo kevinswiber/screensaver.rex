@@ -105,20 +105,37 @@ local function add_panes(spots, node, bounds, focused, savers)
   end
 end
 
+---@param window table One of the windows in what `session.view` returns.
+---@param savers ScreensaverFound[]
+---@return string? block_id The floating pane that is zoomed, which is in front of everything.
+local function in_front(window, savers)
+  local zoomed = window.zoomed_block_id
+  if zoomed == window.tiled_zoomed_block_id then
+    return nil
+  end
+  for _, saver in ipairs(savers) do
+    if saver.block_id == zoomed then
+      return nil
+    end
+  end
+  return zoomed
+end
+
 ---A spot over each pane that can be seen in a window, from back to front, whether or not a saver
 ---is there.
 ---@param window table One of the windows in what `session.view` returns.
 ---@param bounds number[] The part of each pane to cover.
+---@param opening? boolean Whether this is for savers that are about to open. One of them takes the
+---  focus, and Rex ends a floating pane's zoom then.
 ---@return ScreensaverSpot[]
-local function panes_in(window, bounds)
-  local savers = {}
-  for _, saver in ipairs(savers_in(window)) do
+local function panes_in(window, bounds, opening)
+  local found, savers = savers_in(window), {}
+  for _, saver in ipairs(found) do
     savers[saver.block_id] = true
   end
-  local focused, tile, zoomed = window.focused_block_id, window.tiled_zoomed_block_id, window.zoomed_block_id
-  if zoomed and zoomed ~= tile and not savers[zoomed] then
-    -- A zoomed floating pane is in front of everything.
-    return { { bounds = bounds, focus = true, block_id = zoomed } }
+  local focused, tile, front = window.focused_block_id, window.tiled_zoomed_block_id, in_front(window, found)
+  if front and not opening then
+    return { { bounds = bounds, focus = true, block_id = front } }
   end
   local spots = {}
   for _, layer in ipairs(window.layers or {}) do
@@ -167,13 +184,14 @@ end
 ---@param window table One of the windows in what `session.view` returns.
 ---@param options ScreensaverOptions
 ---@param covers? table<string, string> The pane each saver is known to cover. See `match`.
----@return ScreensaverSpot[]
+---@return ScreensaverSpot[] spots
+---@return string? zoomed A floating pane whose zoom to end first.
 function M.spots(window, options, covers)
   local savers = savers_in(window)
   if #savers > 0 and (options.wake_all or options.cover ~= "panes") then
     return {}
   end
-  local panes = options.cover == "panes" and panes_in(window, options.bounds) or {}
+  local panes = options.cover == "panes" and panes_in(window, options.bounds, true) or {}
   if #panes == 0 and #savers == 0 then
     return { { bounds = options.bounds, focus = true } }
   end
@@ -192,7 +210,7 @@ function M.spots(window, options, covers)
     -- Some saver has to have the focus, or the key that wakes it would go to the pane below.
     spots[1].focus = true
   end
-  return spots
+  return spots, options.cover == "panes" and in_front(window, savers) or nil
 end
 
 ---What has become of a window's savers since they opened, for savers that wake apart, since people

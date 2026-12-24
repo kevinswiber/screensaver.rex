@@ -132,7 +132,7 @@ function M.show(session_id, savers, options, remote, covers)
       }
     end
   end
-  local spots = Layout.spots(window, options, covers)
+  local spots, zoomed = Layout.spots(window, options, covers)
   if #spots == 0 then
     return panes
   end
@@ -165,6 +165,11 @@ function M.show(session_id, savers, options, remote, covers)
     layouts[index] = rex.layout.block({ flavor = M.FLAVOR, label = Layout.LABEL, options = block_options })
   end
 
+  if zoomed and #spots > 0 then
+    -- It ends anyway once a saver has the focus. Until then the watcher would see savers over panes
+    -- that the zoom hides, and close them.
+    rex.call("session.zoom_block", { session_id = session_id, block_id = zoomed, zoom = false })
+  end
   for index, spot in ipairs(spots) do
     local result
     result, err = rex.call("session.new_layer", {
