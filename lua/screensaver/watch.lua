@@ -69,6 +69,8 @@ local covers, holds = {}, {}
 -- How to leave things after each saver that is a block of a Rex plugin's, by block ID. The plugin
 -- knows nothing of the panes and savers around it, so once such a saver ends, that is done here.
 local places = {}
+-- Which of those are up in a window that has its focus in no saver. See `note_focus`.
+local unfocused = {}
 local viewers
 local pause_unseen = options.pause_unseen and not options.observe_viewers
 if (options.observe_viewers or options.pause_unseen) and options.sessions == "attached" then
@@ -80,7 +82,25 @@ local function forget(block_id)
   if viewers then
     viewers.remove(sessions[block_id], block_id)
   end
-  sessions[block_id], covers[block_id], holds[block_id], places[block_id] = nil, nil, nil, nil
+  sessions[block_id], covers[block_id], holds[block_id] = nil, nil, nil
+  places[block_id], unfocused[block_id] = nil, nil
+end
+
+---Take note of where the focus is, for savers that `follow` doesn't look at. Once one has closed it is
+---too late, since Rex has moved the focus by then. Savers that wake together are left together, so it
+---can be in any of those in the window.
+---@param session_id string
+local function note_focus(session_id)
+  local view = rex.call("session.view", { session_id = session_id })
+  for _, window in ipairs(view and view.windows or {}) do
+    local savers, inside = Layout.find({ windows = { window } }), false
+    for _, saver in ipairs(savers) do
+      inside = inside or saver.block_id == window.focused_block_id
+    end
+    for _, saver in ipairs(savers) do
+      unfocused[saver.block_id] = places[saver.block_id] and not inside or nil
+    end
+  end
 end
 
 ---Where the focus goes after a saver that ended without seeing to that. Rex picks a pane itself then,
@@ -88,7 +108,7 @@ end
 ---@param block_id string
 ---@return ScreensaverPlace? place Nil when that isn't known, or the saver didn't have the focus.
 local function place_after(block_id)
-  local place = places[block_id]
+  local place = not unfocused[block_id] and places[block_id] or nil
   if follows then
     local hold = holds[block_id]
     place = hold and hold.focused_in and { window = hold.focused_in, focused = covers[block_id] }
@@ -416,19 +436,21 @@ rex.on("block_closed", function(_, event)
   end
 end)
 
-if follows then
-  rex.on("session_view_changed", function(ctx, event)
-    local session_id = event.session_id or ctx.session_id
-    for _, with_saver in pairs(sessions) do
-      if session_id and with_saver == session_id then
-        if not retired() then
-          follow(session_id)
-        end
+rex.on("session_view_changed", function(ctx, event)
+  local session_id = event.session_id or ctx.session_id
+  for block_id, with_saver in pairs(sessions) do
+    if session_id and with_saver == session_id and (follows or places[block_id]) then
+      if retired() then
         return
+      elseif follows then
+        follow(session_id)
+      else
+        note_focus(session_id)
       end
+      return
     end
-  end)
-end
+  end
+end)
 
 say(
   "watching: idle "

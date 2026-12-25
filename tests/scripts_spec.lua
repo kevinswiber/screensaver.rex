@@ -458,6 +458,30 @@ check.test("but not when it was closed, or the person has gone to another window
   check.eq(asked("session.focus_block", "block_id"), {})
 end)
 
+check.test("or the focus was in no saver by then", function()
+  local function close(options, ...)
+    idle_blocks(options)
+    for _, focused in ipairs({ ... }) do
+      world.window.focused_block_id = focused
+      world.handlers.session_view_changed({}, { session_id = "session:1" })
+    end
+    -- Rex says that the view changed before it says that the block closed.
+    table.remove(world.window.layers, 2)
+    world.window.focused_block_id = "block:right"
+    world.handlers.session_view_changed({}, { session_id = "session:1" })
+    world.handlers.block_closed({}, BLOCK)
+    return asked("session.focus_block", "block_id")
+  end
+  for _, wake_all in ipairs({ true, false }) do
+    check.eq(close({ wake_all = wake_all }, "block:saver1"), { "block:left" })
+    check.eq(close({ wake_all = wake_all }, "block:saver1", "block:right"), {})
+    check.eq(close({ wake_all = wake_all }, "block:right", "block:saver1"), { "block:left" })
+  end
+  -- Savers that wake together are left together, so it can be in any of them.
+  check.eq(close({ cover = "panes" }, "block:saver2"), { "block:left" })
+  check.eq(close({ cover = "panes" }, "block:right"), {})
+end)
+
 check.test("over panes, a block that ends itself takes the others with it", function()
   idle_blocks({ cover = "panes" })
   world.handlers.block_closed({}, BLOCK)
