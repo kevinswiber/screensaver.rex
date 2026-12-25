@@ -204,7 +204,7 @@ end
 local function choose(ctx)
   local items = {}
   for _, saver in ipairs(M.list()) do
-    local detail = saver.command and table.concat(saver.command, " ") or saver.path
+    local detail = saver.command and table.concat(saver.command, " ") or saver.path or saver.block
     items[#items + 1] = { id = saver.name, title = saver.title, subtitle = detail, detail = saver.source }
   end
   local choice = show_list("Screensaver", "Choose a saver to start", items)

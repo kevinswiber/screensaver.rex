@@ -5,9 +5,9 @@
 #   tests/run.sh luajit       # one runtime, or several: tests/run.sh luajit rex
 #
 # luajit and lua run the specs in tests/*_spec.lua. rex runs the same specs in Rex's own Lua
-# with `rex config check`, which loads a file without a server, and then tests/integration.sh
-# and tests/panes.sh, which run the actions in scratch Rex servers. Naming a runtime that isn't
-# installed is an error; with no arguments, a missing one is skipped with a note.
+# with `rex config check`, which loads a file without a server, and then tests/integration.sh,
+# tests/panes.sh, and tests/blocks.sh, which run the actions in scratch Rex servers. Naming a runtime
+# that isn't installed is an error; with no arguments, a missing one is skipped with a note.
 
 set -u
 
@@ -41,8 +41,11 @@ run_runtime() {
       # Each has a server of its own, so they needn't wait for each other.
       tests/panes.sh &
       panes=$!
+      tests/blocks.sh &
+      blocks=$!
       tests/integration.sh || failed=1
       wait "$panes" || failed=1
+      wait "$blocks" || failed=1
       ;;
     *)
       echo "run: unknown runtime $1 (use luajit, lua, or rex)" >&2

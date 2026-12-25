@@ -357,6 +357,20 @@ function rex.servers() end
 ---@return RexServer
 function rex.server(label) end
 
+-- Block plugins. Not in Rex's documentation yet, so this has only what the tests use.
+
+---@param spec {name: string, module: string?, command: string[]?}
+function rex.plugin(spec) end
+
+---@class RexBlockTypeSpec
+---@field name string Three labels or more, with dots between them.
+---@field title? string
+---@field options? table A JSON Schema.
+
+---@param spec RexBlockTypeSpec
+---@return table
+function rex.block_type(spec) end
+
 -- Settings
 
 ---@param key string
