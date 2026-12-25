@@ -142,6 +142,23 @@ here
 until_count 0
 expect "coming back closes a block too, with the focus where it was" "$(saver_count) $(focused)" "0 $right"
 
+# In each session on its own. A script can move the focus to a pane under it, or a new pane can take it.
+echo false > "$base/wake_all"
+reload_here
+idle 1
+expect "a block over the window has the focus" "$(focused)" "$(savers)"
+rex_ focus -s "$session" "$shell" >/dev/null
+sleep 1
+expect "which can go to a pane under it" "$(saver_count) $(focused)" "1 $shell"
+touch_ "$(savers)"
+until_count 0
+sleep 1
+expect "and stays there when the block closes itself" "$(saver_count) $(focused)" "0 $shell"
+# The one in the other session is still up.
+act screensaver_stop >/dev/null
+rex_ focus -s "$session" "$right" >/dev/null
+rm "$base/wake_all"
+
 # Over each pane.
 echo panes > "$base/cover"
 reload_here

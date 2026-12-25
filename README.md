@@ -454,7 +454,7 @@ To add a platform for good, add a provider to `idle.lua`. The start and wake rul
 - On Windows with Rex 1.0.1, a console window may flash when the config loads. Newer versions keep it hidden.
 - On macOS and Windows, any pointer movement wakes the saver, however small, unless [`wake`](#what-wakes-a-saver) leaves `"move"` out or `wake_all` is `false`.
 - A Lua saver draws in cells: block characters and 24-bit color, no images.
-- A Rex block knows nothing of the panes and savers around it. When it closes itself, the watcher closes the other savers and gives the focus back. With `watch = false` it closes alone, and Rex picks the pane that gets the focus. **Stop Screensaver** closes the rest.
+- A Rex block knows nothing of the panes and savers around it. When it closes itself, the watcher closes the other savers, and gives the focus back if a saver had it. With `watch = false` it closes alone, and Rex picks the pane that gets the focus. **Stop Screensaver** closes the rest.
 - Rex also picks that pane, watcher or not, when you start a block over the whole window yourself and close it with a key. It does the same for a [program](#any-terminal-program) that ends itself with `cover = "window"`. In a window with several panes, that may not be the one you were in.
 
 ## Development
