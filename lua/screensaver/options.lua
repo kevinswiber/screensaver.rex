@@ -30,7 +30,8 @@ M.defaults = {
   -- Where a saver's floating pane sits, as { x, y, width, height } fractions of what it covers.
   bounds = { 0, 0, 1, 1 },
   -- More savers, by name: the path of a Lua saver, { command = { ... } } for any program
-  -- that draws in a terminal, or false to hide one.
+  -- that draws in a terminal, { block = "a.block.type" } for a block of a Rex plugin's, or false to
+  -- hide one.
   savers = {},
   -- A directory whose *.lua files are savers, named for their files. false for none.
   dir = Platform.config_dir() .. "/screensavers",
@@ -114,6 +115,41 @@ function M.is_name(name)
   return type(name) == "string" and name:find("^[%w_][%w_%-]*$") ~= nil
 end
 
+---Whether this is the full name of a Rex block type: three labels or more, with dots between them.
+---Whether there is a block of that type is for the server to say, once a saver opens.
+---@param value any
+---@return boolean
+local function is_block_type(value)
+  if type(value) ~= "string" then
+    return false
+  end
+  local labels = 0
+  for label in (value .. "."):gmatch("([^.]*)%.") do
+    if label == "" or label:find("%s") then
+      return false
+    end
+    labels = labels + 1
+  end
+  return labels >= 3
+end
+
+---Whether a table in the `savers` option says what one saver is: a Lua saver's path, a command, or a
+---block, and only what goes with that.
+---@param saver table
+---@return boolean
+local function is_entry(saver)
+  local path, command, block = saver.path ~= nil, saver.command ~= nil, saver.block ~= nil
+  if (path and 1 or 0) + (command and 1 or 0) + (block and 1 or 0) ~= 1 then
+    return false
+  end
+  return (not path or type(saver.path) == "string")
+    and (not command or is_strings(saver.command))
+    and (not block or is_block_type(saver.block))
+    and (saver.options == nil or (block and type(saver.options) == "table"))
+    and (saver.pause_file == nil or (command and type(saver.pause_file) == "boolean"))
+    and (saver.title == nil or type(saver.title) == "string")
+end
+
 local checks = {}
 
 function checks.idle_minutes(value)
@@ -154,7 +190,8 @@ function checks.bounds(value)
 end
 
 function checks.savers(value)
-  local expected = "a table of name = path, { command = { ... } }, { path = ... }, or false"
+  local expected = "a table of name = path, { path = ... }, { command = { ... } }, "
+    .. '{ block = "a.block.type", options = { ... } }, or false'
   if type(value) ~= "table" then
     return false, expected
   end
@@ -164,9 +201,7 @@ function checks.savers(value)
     end
     local ok = saver == false or type(saver) == "string"
     if type(saver) == "table" then
-      ok = (is_strings(saver.command) and saver.path == nil) or (type(saver.path) == "string" and saver.command == nil)
-      ok = ok and (saver.pause_file == nil or (saver.command ~= nil and type(saver.pause_file) == "boolean"))
-      ok = ok and (saver.title == nil or type(saver.title) == "string")
+      ok = is_entry(saver)
     end
     if not ok then
       return false, expected .. ' (see "' .. name .. '")'

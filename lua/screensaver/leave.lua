@@ -1,4 +1,5 @@
--- Leaves a window as it was when a saver in it is touched. The saver runs this on its way out.
+-- Leaves a window as it was when a saver in it is touched. The saver runs this on its way out, or
+-- the watcher does for one that is a block of a Rex plugin's, once it has gone.
 local Layout = require("screensaver.layout")
 
 ---@class ScreensaverPlace

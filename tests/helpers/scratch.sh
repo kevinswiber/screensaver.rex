@@ -116,7 +116,7 @@ HOME="$base/home" XDG_CONFIG_HOME="$base/xdg/config" XDG_DATA_HOME="$base/xdg/da
   XDG_STATE_HOME="$base/xdg/state" SCREENSAVER_TEST_IDLE_FILE="$idle_file" \
   SCREENSAVER_TEST_SAVERS="$base/savers" SCREENSAVER_TEST_WAKE_FILE="$base/wake" \
   SCREENSAVER_TEST_COVER_FILE="$base/cover" SCREENSAVER_TEST_WAKE_ALL_FILE="$base/wake_all" \
-  SCREENSAVER_TEST_HOST="$host" \
+  SCREENSAVER_TEST_SAVER_FILE="$base/saver" SCREENSAVER_TEST_HOST="$host" \
   "$rex_bin" server run --listen "$REX_SERVER" --state-dir "$base/state" --restore=false \
   --config "$root/tests/config.lua" > "$base/server.log" 2>&1 < /dev/null &
 server_pid=$!

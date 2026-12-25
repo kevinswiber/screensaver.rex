@@ -663,7 +663,8 @@ check.test("the defaults start the DVD saver after five minutes, over the whole 
 end)
 
 check.test("resolving resolved options changes nothing", function()
-  local once = options({ saver = { "dvd", "pipes" }, savers = { pipes = { command = { "pipes.sh" } } }, key = "f6" })
+  local savers = { pipes = { command = { "pipes.sh" } }, field = { block = "a.b.c", options = { seed = 101 } } }
+  local once = options({ saver = { "dvd", "pipes" }, savers = savers, key = "f6" })
   check.eq(Options.resolve(once), once)
 end)
 
@@ -695,6 +696,46 @@ check.test("a typo is an error that names the option", function()
   check.raises(function()
     Options.resolve({ hosts = "build" })
   end, "the hosts option must be")
+end)
+
+check.test("a saver is a path, a command, or a block, with only what goes with that", function()
+  local TYPE = "dev.swiber.hubble.field"
+  for name, right in pairs({
+    bare = { block = TYPE },
+    whole = { block = TYPE, options = { seed = 101 }, title = "Hubble" },
+    plain = { block = TYPE, options = {} },
+    deep = { block = "a-b.c_d.e.f" },
+    lua = { path = "a.lua", title = "A" },
+    program = { command = { "a" }, pause_file = true },
+  }) do
+    check.eq(options({ savers = { [name] = right } }).savers[name], right)
+  end
+  for name, wrong in pairs({
+    two_kinds = { block = TYPE, command = { "a" } },
+    two_others = { block = TYPE, path = "a.lua" },
+    all_three = { block = TYPE, path = "a.lua", command = { "a" } },
+    no_kind = { title = "Hubble" },
+    only_options = { options = { seed = 101 } },
+    short = { block = "swiber.hubble" },
+    one_word = { block = "hubble" },
+    empty = { block = "" },
+    empty_label = { block = "dev..field" },
+    trailing_dot = { block = "dev.hubble." },
+    leading_dot = { block = ".hubble.field" },
+    spaced = { block = "dev.swiber.hubble field" },
+    not_text = { block = { TYPE } },
+    not_a_table = { block = TYPE, options = "seed=101" },
+    options_of_command = { command = { "a" }, options = { seed = 101 } },
+    options_of_path = { path = "a.lua", options = { seed = 101 } },
+    paused = { block = TYPE, pause_file = true },
+    not_paused = { block = TYPE, pause_file = false },
+    paused_path = { path = "a.lua", pause_file = true },
+    bad_title = { block = TYPE, title = 5 },
+  }) do
+    check.raises(function()
+      Options.resolve({ savers = { [name] = wrong } })
+    end, '{ block = "a.block.type", options = { ... } }, or false (see "' .. name .. '")')
+  end
 end)
 
 check.test("everything wakes a saver unless the wake option says what does", function()
@@ -740,6 +781,23 @@ check.test("the savers option adds a Lua saver or a command, and hides a saver",
   ---@cast pipes -nil
   check.eq({ pipes.title, pipes.command, pipes.path }, { "Pipes", { "pipes.sh", "-t", "1" }, nil })
   check.eq({ Registry.find(resolved, "dvd") }, { nil, 'The "dvd" saver is turned off' })
+end)
+
+check.test("the savers option adds a block, with its options as they were given", function()
+  local given = { seed = 101, colors = { "red", "blue" } }
+  local resolved = options({
+    savers = {
+      hubble = { block = "dev.swiber.hubble.field", options = given, title = "Hubble" },
+      bare = { block = "a.b.c" },
+    },
+  })
+  check.eq({ Registry.find(resolved, "hubble") }, {
+    { name = "hubble", title = "Hubble", source = "option", block = "dev.swiber.hubble.field", options = given },
+  })
+  check.eq(
+    { Registry.find(resolved, "bare") },
+    { { name = "bare", title = "bare", source = "option", block = "a.b.c" } }
+  )
 end)
 
 check.test("an unknown or malformed name is an error", function()
@@ -827,6 +885,11 @@ check.test("another host gets a saver that can be sent there", function()
   check.eq(portable("pipes"), { "pipes" })
   check.eq(portable({ "fire", "clock" }), { "fire" })
   check.eq(portable("clock"), { "dvd" })
+  check.eq(portable("random"), { "starfield" })
+  -- Nor is the plugin that provides a block.
+  savers.zoom = { block = "a.b.c" }
+  check.eq(portable({ "fire", "zoom" }), { "fire" })
+  check.eq(portable("zoom"), { "dvd" })
   check.eq(portable("random"), { "starfield" })
 end)
 

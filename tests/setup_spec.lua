@@ -137,6 +137,12 @@ local function reset()
         return {}
       elseif method == "block.close" or method == "session.disown_block" then
         return {}
+      elseif method == "block_creator.list" and world.types then
+        local flavors = {}
+        for index, name in ipairs(world.types) do
+          flavors[index] = { flavor = name }
+        end
+        return { creators = { { name = "com.superlogical.fs" }, { name = "test", flavors = flavors } } }
       end
       return nil, "unexpected call: " .. method
     end,
@@ -571,6 +577,108 @@ check.test("over panes, only a program that can pause is told how it will be ask
   check.eq({ called("session.new_layer")[3].layout.block.options.env, asked }, { nil, 1 })
 end)
 
+-- A block of a Rex plugin's
+
+local FIELD = "dev.swiber.hubble.field"
+
+---The blocks that were opened, as they were given to Rex.
+---@return table[]
+local function blocks()
+  local found = {}
+  for index, layer in ipairs(called("session.new_layer")) do
+    found[index] = layer.layout.block
+  end
+  return found
+end
+
+check.test("a block saver opens like any other, as a block of its type with its options", function()
+  reset()
+  world.types = { FIELD }
+  setup({ savers = { hubble = { block = FIELD, options = { seed = 101 } } }, saver = "hubble" })
+  check.eq(run("screensaver_start"), { saver = "hubble", block_id = "block:new" })
+  check.eq(blocks(), { { flavor = FIELD, label = "Screensaver", options = { seed = 101 } } })
+  local layer = called("session.new_layer")[1]
+  check.eq({ layer.window_id, layer.bounds, layer.focus }, { "window:a1", { 0, 0, 1, 1 }, true })
+  check.eq(called("session.disown_block"), { { session_id = "session:a", block_ids = { "block:new" } } })
+end)
+
+check.test("a block saver with no options gives Rex none, since an empty table may pass for a list", function()
+  for _, options in ipairs({ { given = nil }, { given = {} } }) do
+    reset()
+    world.types = { FIELD }
+    setup({ savers = { hubble = { block = FIELD, options = options.given } }, saver = "hubble" })
+    run("screensaver_start")
+    check.eq(blocks(), { { flavor = FIELD, label = "Screensaver" } })
+  end
+end)
+
+check.test("over panes, a block goes beside other savers, and is never asked to pause", function()
+  reset()
+  world.types = { FIELD }
+  setup({ cover = "panes" })
+  split()
+  local Pane, options = require("screensaver.pane"), require("screensaver").options
+  local given = { seed = 101 }
+  local hubble = { name = "hubble", title = "Hubble", source = "option", block = FIELD, options = given }
+  local fire = require("screensaver.registry").find(options, "fire")
+  local flight = { name = "flight", title = "Flight", source = "option", command = { "flight" }, pause_file = true }
+  local asked = 0
+  local function pause_path()
+    asked = asked + 1
+    return "/pause-" .. asked
+  end
+  local panes = assert(Pane.show("session:a", { hubble, fire }, options, false, nil, pause_path))
+  local opened = blocks()
+  check.eq(opened[1], { flavor = FIELD, label = "Screensaver", options = { seed = 101 } })
+  check.eq({ opened[2].flavor, opened[2].options.command[1] }, { Pane.FLAVOR, "/bin/sh" })
+  check.eq({ panes[1].saver, panes[1].pause_file, panes[2].saver, asked }, { "hubble", nil, "fire", 0 })
+  -- Whoever opened them sees to what a block leaves behind. The others do that themselves.
+  check.eq({ panes[1].place, panes[2].place }, {
+    { session = "session:a", window = "window:a1", focused = "block:right" },
+  })
+  Pane.show("session:a", { flight, hubble }, options, false, nil, pause_path)
+  opened = blocks()
+  check.eq(opened[3].options.env, { SCREENSAVER_PAUSE_FILE = "/pause-1" })
+  check.eq({ opened[4], asked, given }, { opened[1], 1, { seed = 101 } })
+end)
+
+check.test("a block of a type that the server doesn't have is an error, and leaves no pane without a saver", function()
+  reset()
+  world.types = { "test.other.block" }
+  setup({ cover = "panes", savers = { hubble = { block = FIELD } } })
+  split()
+  check.raises(function()
+    run("screensaver_start", nil, { name = "hubble" })
+  end, 'the "hubble" saver is a ' .. FIELD .. " block, and this server has no such block type")
+  check.eq(#blocks(), 0)
+  setup({ cover = "panes", savers = { hubble = { block = FIELD } }, saver = { "hubble", "fire" } })
+  local result = run("screensaver_start")
+  check.eq({ #blocks(), result.panes[1].saver, result.panes[2].saver }, { 2, "fire", "fire" })
+end)
+
+check.test("a block that couldn't open is an error that names the saver", function()
+  reset()
+  -- A server that won't list its types says it when the block opens.
+  setup({ savers = { hubble = { block = FIELD, options = { seed = "x" } } } })
+  world.fails = 1
+  check.raises(function()
+    run("screensaver_start", nil, { name = "hubble" })
+  end, 'Could not start the screensaver: the "hubble" saver: no room')
+end)
+
+check.test("a block saver stays on this server", function()
+  reset()
+  world.types = { FIELD }
+  setup({ savers = { hubble = { block = FIELD } }, saver = "hubble" })
+  local there = { session_id = "session:a", origin = "palette", server = "ubuntu" }
+  check.eq(run("screensaver_start", there).saver, "dvd")
+  check.eq({ #blocks(), blocks()[1].flavor }, { 1, "com.superlogical.terminal.shell" })
+  check.raises(function()
+    run("screensaver_start", there, { name = "hubble" })
+  end, 'the "hubble" saver is a ' .. FIELD .. " block, which can't open on another host")
+  check.eq(#blocks(), 1)
+end)
+
 check.test("a saver asked for by name goes over every pane", function()
   reset()
   setup({ cover = "panes", saver = "random" })
@@ -707,6 +815,22 @@ check.test("choose starts the saver picked from the list", function()
     ids[index] = item.id
   end
   check.eq(ids, { "clock", "dvd", "fire", "life", "matrix", "pipes", "starfield" })
+end)
+
+check.test("a block saver is in the list, by its type, and can be chosen", function()
+  reset()
+  world.types = { FIELD }
+  setup({ savers = { hubble = { block = FIELD, options = { seed = 101 }, title = "Hubble" } } })
+  world.pick = "hubble"
+  check.eq(run("screensaver_choose").saver, "hubble")
+  check.eq(calls.picks[1].items[3], { id = "hubble", title = "Hubble", subtitle = FIELD, detail = "option" })
+  check.eq(run("screensaver_list", { origin = "cli" }).savers[3], {
+    name = "hubble",
+    title = "Hubble",
+    source = "option",
+    block = FIELD,
+    options = { seed = 101 },
+  })
 end)
 
 check.test("list shows the savers to a person, and starts the one they choose", function()

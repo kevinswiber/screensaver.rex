@@ -55,7 +55,7 @@ local function load_saver(target)
       return nil, err
     end
     if not found.path then
-      return nil, 'The "' .. target .. '" saver is a command, so there is nothing for run.lua to draw'
+      return nil, 'The "' .. target .. "\" saver isn't written in Lua, so there is nothing for run.lua to draw"
     end
     path = found.path
   end
