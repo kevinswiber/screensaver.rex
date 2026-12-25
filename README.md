@@ -73,6 +73,7 @@ Then reload your Rex config (`rex config reload`).
 - **Starting.** After `idle_minutes` without a key, a click, or a pointer move, a saver starts in the active window of every session a Rex app on this machine has open. The [`cover`](#a-saver-over-each-pane) option starts one over each pane there instead.
 - **Waking.** Any key, a click, the wheel, or a moved pointer closes it, and the focus goes back to the pane you were in. The [`wake`](#what-wakes-a-saver) option narrows that down. The key that wakes the saver goes to the saver, not to your shell. One saver waking closes the rest, unless [each wakes on its own](#savers-that-wake-on-their-own).
 - **Once per absence.** A saver that you close, or that fails, doesn't come back until you have been active and gone idle again.
+- **Not over your own.** A window where you already run a saver in a pane of your own is left as it is. That is a command from the [`savers`](#any-terminal-program) option typed at a shell, or a Lua saver under `rex do lua/screensaver/run.lua`. The other sessions still get theirs.
 
 Rex's configuration file gets no events and no timers, so a small watcher runs beside the server: `rex do lua/screensaver/watch.lua --all`. `setup()` starts it each time the config loads, and each load replaces the watcher before it, which is how a changed option takes effect. It stops when the server does. Its log is `watcher.log` in the [`state_dir`](#options).
 
@@ -456,6 +457,7 @@ To add a platform for good, add a provider to `idle.lua`. The start and wake rul
 - A Lua saver draws in cells: block characters and 24-bit color, no images.
 - A Rex block knows nothing of the panes and savers around it. When it closes itself, the watcher closes the other savers and gives the focus back. With `watch = false` it closes alone, and Rex picks the pane that gets the focus. **Stop Screensaver** closes the rest.
 - Rex also picks that pane, watcher or not, when you start a block over the whole window yourself and close it with a key. It does the same for a [program](#any-terminal-program) that ends itself with `cover = "window"`. In a window with several panes, that may not be the one you were in.
+- A saver that you run in a pane of your own is only noticed on macOS and Linux, in a session on this machine, and when it was started the way its `command` says, with the same arguments first. A `command` that starts with `env` is known by the command `env` runs. On Windows, and in a session on another host, the idle saver covers it.
 
 ## Development
 
@@ -468,7 +470,7 @@ pwsh tests/integration.ps1  # the integration test on Windows
 stylua . && luacheck . && lua-language-server --check . --checklevel=Warning
 ```
 
-- `tests/logic_spec.lua` tests the code that never calls Rex: the screen, input, the idle policy and providers, options, the saver registry, and the savers that ship.
+- `tests/logic_spec.lua` tests the code that never calls Rex: the screen, input, the idle policy and providers, options, the saver registry, savers started by hand, and the savers that ship.
 - `tests/setup_spec.lua` tests `setup()` and the actions against a stand-in for Rex's Lua API.
 - `tests/scripts_spec.lua` tests the scripts that run beside a server and in its panes, against a stand-in too.
 - `tests/integration.sh` starts a scratch Rex server with a made-up idle clock, and a second one that stands in for another host, and checks that savers start, draw, wake, and stay away. `tests/panes.sh` does the same for savers over panes, and `tests/blocks.sh` for savers that are Rex blocks, with the small plugin in `tests/block/`. Where Rex can't load plugins like that, `tests/blocks.sh` says so and stops. None of them talks to your own Rex server. `tests/integration.ps1` is a shorter version for Windows, where the other tests don't run.
@@ -492,6 +494,7 @@ rex do lua/screensaver/run.lua saver=dvd
 | `lua/screensaver/host.lua`, `bundle.lua` | Savers on another host: the script that shows them, and packing a saver to send there |
 | `lua/screensaver/run.lua`, `leave.lua` | The script that runs a Lua saver in its pane, and what a saver does on its way out, or the watcher does for a Rex block |
 | `lua/screensaver/pane.lua`, `layout.lua` | Opening, finding, and closing the floating panes, and where they go |
+| `lua/screensaver/byhand.lua` | Finding savers that someone runs in a pane of their own |
 | `lua/screensaver/policy.lua`, `idle.lua`, `idle.ps1` | When to start and wake, and where idle time comes from |
 | `lua/screensaver/platform.lua`, `tty.lua`, `launch.ps1` | What differs on Windows: paths, the terminal, and starting the watcher |
 | `windows/idle-reporter.ps1` | Idle time for a server that runs as a [Windows service](#windows) |

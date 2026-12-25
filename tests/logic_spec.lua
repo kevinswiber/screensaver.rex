@@ -1,5 +1,5 @@
 -- Tests for the code that never calls Rex: the saver kit, the screen, input, the idle policy,
--- idle providers, options, the saver registry, and the savers that ship.
+-- idle providers, options, the saver registry, savers started by hand, and the savers that ship.
 --
 --   luajit tests/logic_spec.lua
 --   lua tests/logic_spec.lua
@@ -11,6 +11,7 @@ package.path = root_dir .. "/?.lua;" .. root_dir .. "/lua/?.lua;" .. root_dir ..
 
 local check = require("tests.helpers.check")
 local Bundle = require("screensaver.bundle")
+local ByHand = require("screensaver.byhand")
 local Idle = require("screensaver.idle")
 local Input = require("screensaver.input")
 local Kit = require("screensaver.kit")
@@ -1508,6 +1509,199 @@ check.test("a zoomed saver changes nothing for the others", function()
   window.focused_block_id, window.zoomed_block_id = "block:s1", "block:s1"
   check.eq(Layout.moved(window, apart, {}, {}), {})
   check.eq(covered(window, apart), { "block:high", "block:low", "block:notes" })
+end)
+
+-- Savers started by hand
+
+check.test("a saver's command typed at a shell is that saver", function()
+  local savers = {
+    hd = { command = { "/opt/bin/luajit", "/savers/hd.lua" } },
+    bonsai = { command = { "cbonsai", "--screensaver" } },
+    clock = { command = { "/bin/sh", "-c", "while :; do date; sleep 1; done" } },
+    spaced = { command = { "luajit", "/home/me/My Savers/spaced.lua" } },
+    tool = { command = { "/Apps/My Tool/bin/tool", "--saver" } },
+    mine = "/savers/mine.lua",
+    off = false,
+  }
+  local resolved = options({ savers = savers })
+  local function saver(line, process)
+    process = process or {}
+    process.line = line
+    return ByHand.is_saver(process, resolved, "/plugin/run.lua")
+  end
+  check.eq(saver("/opt/bin/luajit /savers/hd.lua"), true)
+  check.eq(saver("luajit /savers/hd.lua"), true, "the program found on the PATH")
+  check.eq(saver("luajit hd.lua", { cwd = "/savers" }), true, "the file named from its directory")
+  check.eq(saver("luajit ./hd.lua", { cwd = "/savers" }), true)
+  check.eq(saver("luajit hd.lua", { cwd = "/elsewhere" }), false)
+  check.eq(saver("/opt/bin/luajit /savers/hd.lua --fast"), true, "with more arguments")
+  check.eq(saver("/opt/bin/luajit"), false, "the interpreter alone")
+  check.eq(saver("/opt/bin/luajit /savers/other.lua"), false)
+  check.eq(saver("vim /savers/hd.lua"), false, "an editor with the saver's file open")
+  check.eq(saver("/usr/local/bin/cbonsai --screensaver"), true)
+  check.eq(saver("cbonsai --live"), false)
+  check.eq(saver("/bin/sh -c while :; do date; sleep 1; done"), true)
+  check.eq(saver("-zsh"), false)
+  check.eq(saver(""), false)
+  -- An argument with spaces in it stays whole.
+  check.eq(saver("luajit /home/me/My Savers/spaced.lua"), true)
+  check.eq(saver("luajit spaced.lua", { cwd = "/home/me/My Savers" }), true, "named from its directory")
+  check.eq(saver("luajit ./spaced.lua --fast", { cwd = "/home/me/My Savers" }), true)
+  check.eq(saver("luajit My Savers/spaced.lua", { cwd = "/home/me" }), true, "named from the one above")
+  check.eq(saver("luajit Savers/spaced.lua", { cwd = "/home/me" }), false)
+  check.eq(saver("luajit spaced.lua.bak", { cwd = "/home/me/My Savers" }), false)
+  check.eq(saver("luajit savers/hd.lua", { cwd = "/" }), true, "named from the root")
+  -- A path is the same file however it gets there.
+  check.eq(saver("luajit ../savers/hd.lua", { cwd = "/work" }), true, "named from a directory beside it")
+  check.eq(saver("luajit ../../savers/hd.lua --fast", { cwd = "/home/me" }), true)
+  check.eq(saver("luajit ./../savers/./hd.lua", { cwd = "/work" }), true)
+  check.eq(saver("luajit /savers/old/../hd.lua"), true)
+  check.eq(saver("luajit ../My Savers/spaced.lua", { cwd = "/home/me/work" }), true)
+  check.eq(saver("luajit ../other/hd.lua", { cwd = "/work" }), false)
+  check.eq(saver("luajit ../savers/hd.lua", { cwd = "/home/me/work" }), false)
+  check.eq(saver("luajit ../savers/hd.lua"), false, "from a directory that isn't known")
+  check.eq(saver("cbonsai ./--screensaver", { cwd = "/" }), false, "an option is not a path")
+  check.eq(saver("/Apps/My Tool/bin/tool --saver"), true, "a program with spaces in its path")
+  check.eq(saver("/My Apps/bin/tool --saver", { argv0 = "/My Apps/bin/tool" }), true, "as Rex names it")
+  check.eq(saver("/My Apps/bin/tool --saver"), false)
+  check.eq(saver("/Apps/My Tool/bin/tool"), false)
+end)
+
+check.test("a saver that env starts is known by the command env runs", function()
+  local savers = {
+    ttfx = { command = { "/usr/bin/env", "TTFX_EFFECTS=matrix beams", "/bin/sh", "/savers/ttfx.sh" } },
+    rain = { command = { "env", "-i", "-u", "LANG", "TERM=xterm", "--", "env", "LINES=24", "cmatrix", "-s" } },
+    split = { command = { "env", "-S", "asciiquarium -t" } },
+    bare = { command = { "env", "COLUMNS=80" } },
+  }
+  local resolved = options({ savers = savers })
+  local function saver(line, cwd)
+    return ByHand.is_saver({ line = line, cwd = cwd }, resolved, "/plugin/run.lua")
+  end
+  check.eq(saver("/bin/sh /savers/ttfx.sh"), true)
+  check.eq(saver("sh ttfx.sh", "/savers"), true)
+  check.eq(saver("/usr/bin/env TTFX_EFFECTS=matrix beams /bin/sh /savers/ttfx.sh"), true, "before env is gone")
+  check.eq(saver("/bin/sh /savers/other.sh"), false)
+  check.eq(saver("/bin/sh"), false)
+  check.eq(saver("cmatrix -s"), true, "behind env's options, and a second env")
+  check.eq(saver("cmatrix"), false)
+  check.eq(saver("asciiquarium -t"), false, "a command that env splits from a string isn't known")
+  check.eq(saver("-zsh"), false)
+
+  check.eq(ByHand.behind_env({ "/usr/bin/env", "A=1", "--chdir=/tmp", "-C", "/", "cmatrix" }), { "cmatrix" })
+  check.eq(ByHand.behind_env({ "cmatrix", "env", "A=1" }), nil)
+  check.eq(ByHand.behind_env({ "env", "A=1" }), nil)
+  check.eq(ByHand.behind_env({ "env", "--split-string=cmatrix -s" }), nil)
+  check.eq(ByHand.behind_env({}), nil)
+end)
+
+check.test("a script that names its interpreter is known by the script", function()
+  local resolved = options({ savers = { fish = { command = { "asciiquarium" } } } })
+  local process = { line = "perl /opt/bin/asciiquarium", script = "/opt/bin/asciiquarium" }
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), true)
+  check.eq(ByHand.is_saver({ line = "perl /opt/bin/asciiquarium" }, resolved, "/plugin/run.lua"), false)
+  process = { line = "perl ../bin/asciiquarium", script = "/opt/bin/asciiquarium", cwd = "/opt/lib" }
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), true, "named from the directory above")
+  process = { line = "perl -w ../bin/asciiquarium", script = "/opt/bin/asciiquarium" }
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), true, "from a directory that isn't known")
+  process = { line = "perl /opt/bin/other", script = "/opt/bin/other" }
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), false)
+
+  resolved = options({ savers = { mine = { command = { "/my savers/mine.sh", "--slow" } } } })
+  process = { line = "/bin/sh ./mine.sh --slow", script = "/my savers/mine.sh", cwd = "/my savers" }
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), true, "a script with spaces in its path")
+  process.line = "/bin/sh /my savers/mine.sh --slow"
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), true)
+  process.line = "/bin/sh ./mine.sh --fast"
+  check.eq(ByHand.is_saver(process, resolved, "/plugin/run.lua"), false)
+end)
+
+check.test("rex do run.lua is a Lua saver", function()
+  local resolved = options()
+  local function saver(line, name, cwd)
+    return ByHand.is_saver({ line = line, name = name, cwd = cwd }, resolved, "/my plugin/screensaver/run.lua")
+  end
+  check.eq(saver("/Apps/Rex Server.app/rex do /my plugin/screensaver/run.lua saver=dvd", "rex"), true)
+  check.eq(saver("rex do screensaver/run.lua saver=dvd", "rex", "/my plugin"), true)
+  check.eq(saver("rex do my plugin/screensaver/run.lua saver=dvd", "rex", "/"), true)
+  check.eq(saver("rex do ./my plugin/screensaver/run.lua", "rex", "/"), true)
+  check.eq(saver("rex do plugin/screensaver/run.lua", "rex", "/"), false)
+  check.eq(saver("rex do ../my plugin/screensaver/run.lua saver=dvd", "rex", "/work"), true)
+  check.eq(saver("rex do ../screensaver/run.lua saver=dvd", "rex", "/my plugin/lua"), true)
+  check.eq(saver("rex do ../screensaver/run.lua saver=dvd", "rex", "/work"), false)
+  check.eq(saver("/my plugin/screensaver/run.lua", "rex"), false, "the program is not an argument")
+  check.eq(saver("rex do /other/run.lua saver=dvd", "rex"), false)
+  check.eq(saver("rex do /my plugin/screensaver/run.lua.bak", "rex"), false)
+  check.eq(saver("vim /my plugin/screensaver/run.lua", "vim"), false)
+end)
+
+check.test("only what the active window shows, on this host, is looked at", function()
+  local function floating(block_id, label, state)
+    return { kind = "floating", state = state, blocks = { { block_id = block_id, label = label } } }
+  end
+  local view = {
+    active_window_id = "window:2",
+    windows = {
+      { window_id = "window:1", layers = { { kind = "tiled", blocks = { { block_id = "block:hidden" } } } } },
+      {
+        window_id = "window:2",
+        layers = {
+          {
+            kind = "tiled",
+            blocks = {
+              { block_id = "block:shell", host_id = "here" },
+              { block_id = "block:far", host_id = "there" },
+              { block_id = "block:any" },
+            },
+          },
+          floating("block:saver", "Screensaver"),
+          floating("block:notes", "notes"),
+          floating("block:away", "notes", "minimized"),
+        },
+      },
+    },
+  }
+  check.eq(ByHand.blocks(view, "here"), { "block:shell", "block:any", "block:notes" })
+  check.eq(ByHand.blocks(view), { "block:shell", "block:far", "block:any", "block:notes" })
+  check.eq(ByHand.blocks({}), {})
+
+  -- A zoomed tile hides the other tiles, and floating panes stay in front of it.
+  local window = view.windows[2]
+  window.tiled_zoomed_block_id, window.zoomed_block_id = "block:far", "block:far"
+  check.eq(ByHand.blocks(view), { "block:far", "block:notes" })
+  check.eq(ByHand.blocks(view, "here"), { "block:notes" })
+  -- A zoomed floating pane hides everything else, unless it is a saver's.
+  window.tiled_zoomed_block_id, window.zoomed_block_id = nil, "block:notes"
+  check.eq(ByHand.blocks(view), { "block:notes" })
+  window.zoomed_block_id = "block:saver"
+  check.eq(ByHand.blocks(view), { "block:shell", "block:far", "block:any", "block:notes" })
+end)
+
+check.test("command lines come from /proc, and from ps where there is none", function()
+  local asked
+  local function exec(argv)
+    asked = argv
+    return { ok = false, stdout = "   12 /bin/sh /savers/ttfx.sh\n  345 -zsh\n" }
+  end
+  local function open(path)
+    if path ~= "/proc/7/cmdline" then
+      return nil
+    end
+    return {
+      read = function()
+        return "luajit\0/savers/hd.lua\0"
+      end,
+      close = function() end,
+    }
+  end
+  check.eq(
+    ByHand.command_lines({ 7, 12, 345, 9 }, exec, open),
+    { ["7"] = "luajit /savers/hd.lua", ["12"] = "/bin/sh /savers/ttfx.sh", ["345"] = "-zsh" }
+  )
+  check.eq(asked, { "/bin/ps", "-ww", "-o", "pid=", "-o", "args=", "-p", "12,345,9" })
+  asked = nil
+  check.eq(ByHand.command_lines({ 7 }, exec, open), { ["7"] = "luajit /savers/hd.lua" })
+  check.eq(asked, nil)
 end)
 
 -- The DVD saver

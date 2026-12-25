@@ -16,6 +16,7 @@ end
 local lua_dir = here:match("^(.*)/screensaver/[^/]+$") or "."
 package.path = lua_dir .. "/?.lua;" .. lua_dir .. "/?/init.lua;" .. package.path
 
+local ByHand = require("screensaver.byhand")
 local Idle = require("screensaver.idle")
 local Layout = require("screensaver.layout")
 local Leave = require("screensaver.leave")
@@ -294,27 +295,41 @@ local function show()
   if err then
     say("can't list the sessions: " .. tostring(err))
   end
-  local covered, shown = 0, 0
+  -- A window where someone runs a saver in a pane of their own has one already.
+  local looked, by_hand = pcall(ByHand.sessions, ids, options, rex.exec)
+  if not looked then
+    say("can't look for savers started by hand: " .. tostring(by_hand))
+    by_hand = {}
+  end
+  local covered, shown, left = 0, 0, 0
   for _, session_id in ipairs(ids) do
-    local panes
-    panes, err = Pane.show(session_id, savers, options, false, covers, viewers and pause_unseen and pause_path or nil)
-    local before = shown
-    for _, pane in ipairs(panes or {}) do
-      track(session_id, pane.block_id)
-      covers[pane.block_id] = pane.covers or covers[pane.block_id]
-      places[pane.block_id] = pane.place or places[pane.block_id]
-      if viewers and not pane.already and (pane.pause_file or options.observe_viewers) then
-        viewers.add(session_id, pane.block_id, pane.pause_file)
+    if by_hand[session_id] then
+      left = left + 1
+    else
+      local panes
+      panes, err = Pane.show(session_id, savers, options, false, covers, viewers and pause_unseen and pause_path or nil)
+      local before = shown
+      for _, pane in ipairs(panes or {}) do
+        track(session_id, pane.block_id)
+        covers[pane.block_id] = pane.covers or covers[pane.block_id]
+        places[pane.block_id] = pane.place or places[pane.block_id]
+        if viewers and not pane.already and (pane.pause_file or options.observe_viewers) then
+          viewers.add(session_id, pane.block_id, pane.pause_file)
+        end
+        shown = shown + (pane.already and 0 or 1)
       end
-      shown = shown + (pane.already and 0 or 1)
-    end
-    covered = covered + (shown > before and 1 or 0)
-    if err and err ~= Pane.NO_WINDOW then
-      say("can't show a saver in " .. session_id .. ": " .. err)
+      covered = covered + (shown > before and 1 or 0)
+      if err and err ~= Pane.NO_WINDOW then
+        say("can't show a saver in " .. session_id .. ": " .. err)
+      end
     end
   end
   local started = options.cover == "panes" and shown .. " saver(s)" or savers[1].name
-  say("idle: started " .. started .. " in " .. covered .. " session(s)")
+  local message = "idle: started " .. started .. " in " .. covered .. " session(s)"
+  if left > 0 then
+    message = message .. ", and left " .. left .. " where a saver runs already"
+  end
+  say(message)
   show_on_hosts()
 end
 

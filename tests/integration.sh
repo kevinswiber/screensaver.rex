@@ -232,6 +232,26 @@ expect "and it starts exactly one saver" "$(saver_count)" "1"
 here
 until_count 0
 
+# A saver that someone runs in a pane of their own is left as it is: a command from the savers
+# option, and a Lua saver under run.lua. No label marks either pane.
+here
+by_hand=$(rex_ new by-hand --cwd "$base/home/work" --shell=none --json -- \
+  /bin/sh -c 'while :; do date; sleep 1; done' | jq -r .session_id)
+lua_by_hand=$(rex_ new lua-by-hand --cwd "$base/home/work" --shell=none --json -- \
+  "$(command -v "$rex_bin")" --autostart=false do "$root/lua/screensaver/run.lua" saver=dvd | jq -r .session_id)
+sleep 6
+away
+until_count 1
+expect "going idle starts a saver beside ones that run in panes of their own" "$(saver_count)" "1"
+expect "but none over a saver's command" "$(saver_count_in "$by_hand")" "0"
+expect "and none over a Lua saver" "$(saver_count_in "$lua_by_hand")" "0"
+expect_match "and the log counts them" "$(grep 'idle: started' "$state/watcher.log" | tail -n 1)" \
+  "left 2 where a saver runs already"
+here
+until_count 0
+rex_ api call -s "$by_hand" session.destroy >/dev/null 2>&1
+rex_ api call -s "$lua_by_hand" session.destroy >/dev/null 2>&1
+
 # An app showing the session sizes a saver's pane at once, whoever started the saver.
 size() {
   rex_ do -s "$session" -e "
