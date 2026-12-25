@@ -119,6 +119,8 @@ local function reset(args)
         end
       elseif method == "client.list" then
         return { clients = world.apps }
+      elseif method == "block_creator.list" then
+        return { creators = { { flavors = { { flavor = "test.saver.block" } } } } }
       elseif method == "session.view" then
         if world.unseen then
           return nil, "unavailable"
@@ -381,6 +383,117 @@ check.test("each program that can pause is asked to on its own, until it closes 
   Token.write(token_file, "newer")
   world.handlers.block_closed({}, { block_id = "block:saver2", session_id = "session:1", reason = "exit" })
   check.eq({ asking(), world.stopped }, { { false, false }, true })
+end)
+
+-- Savers that are blocks of a Rex plugin's, which close themselves and leave the rest to the watcher.
+
+local BLOCK = { block_id = "block:saver1", session_id = "session:1", reason = "exit", flavor = "test.saver.block" }
+
+---@param event table
+---@param changes table
+---@return table
+local function but(event, changes)
+  local changed = {}
+  for key, value in pairs(event) do
+    changed[key] = value
+  end
+  for key, value in pairs(changes) do
+    changed[key] = value
+  end
+  return changed
+end
+
+---Start a watcher, and have the person go idle, so that it starts block savers.
+---@param options table
+---@param block? string The type of block.
+---@return fun(): string log Reads the log.
+local function idle_blocks(options, block)
+  local log = scratch()
+  options.idle, options.idle_command, options.dir = "command", { "idle" }, false
+  options.state_dir, options.saver = "/nonexistent/screensaver-test", "field"
+  options.savers = { field = { block = block or "test.saver.block" } }
+  reset({ token = "mine", token_file = scratch("mine"), log = log, options = options })
+  world.apps = { { kind = "app", session_ids = { "session:1" } } }
+  start("watch")
+  timers()
+  timers()
+  world.idle = 100000
+  timers()
+  return function()
+    local file = assert(io.open(log, "r"))
+    local text = file:read("*a")
+    file:close()
+    return text
+  end
+end
+
+check.test("a type of block that the server doesn't have goes in the log, by the saver's name", function()
+  local log = idle_blocks({}, "test.saver.missing")
+  check.eq(asked("session.new_layer", "layout"), {})
+  local expected = "can't show a saver in session:1: "
+    .. 'the "field" saver is a test.saver.missing block, and this server has no such block type'
+  check.eq(log():find(expected, 1, true) ~= nil, true)
+end)
+
+check.test("once a block ends itself, the focus goes back to where it was", function()
+  for _, wake_all in ipairs({ true, false }) do
+    idle_blocks({ wake_all = wake_all })
+    check.eq(asked("session.new_layer", "layout"), {
+      { block = { flavor = "test.saver.block", label = "Screensaver" } },
+    })
+    -- Rex gives it to the last pane.
+    world.window.layers[2], world.window.focused_block_id = nil, "block:right"
+    world.handlers.block_closed({}, BLOCK)
+    check.eq(asked("session.focus_block", "block_id"), { "block:left" })
+  end
+end)
+
+check.test("but not when it was closed, or the person has gone to another window", function()
+  idle_blocks({})
+  world.handlers.block_closed({}, but(BLOCK, { reason = "request" }))
+  check.eq(asked("session.focus_block", "block_id"), {})
+  idle_blocks({})
+  world.view.active_window_id = "window:2"
+  world.handlers.block_closed({}, BLOCK)
+  check.eq(asked("session.focus_block", "block_id"), {})
+end)
+
+check.test("over panes, a block that ends itself takes the others with it", function()
+  idle_blocks({ cover = "panes" })
+  world.handlers.block_closed({}, BLOCK)
+  check.eq(asked("block.close", "block_id"), { "block:saver2" })
+  check.eq(asked("session.focus_block", "block_id"), { "block:left" })
+end)
+
+check.test("or gives the focus to the pane under it when they wake apart, if it had it", function()
+  local function close(focused, event)
+    -- Whoever started them, as long as they are up by now.
+    watch({ cover = "panes", wake_all = false })
+    world.window.focused_block_id = focused
+    world.handlers.session_view_changed({}, { session_id = "session:1" })
+    table.remove(world.window.layers, 2)
+    world.window.focused_block_id = "block:saver2"
+    world.handlers.session_view_changed({}, { session_id = "session:1" })
+    world.handlers.block_closed({}, event)
+    return asked("session.focus_block", "block_id"), asked("block.close", "block_id")
+  end
+  check.eq({ close("block:saver1", BLOCK) }, { { "block:left" }, {} })
+  check.eq({ close("block:right", BLOCK) }, { {}, {} })
+  -- One in a terminal has seen to that before it closed.
+  check.eq({ close("block:saver1", but(BLOCK, { flavor = "com.superlogical.terminal.shell" })) }, { {}, {} })
+  check.eq({ close("block:saver1", TOUCHED) }, { {}, {} })
+end)
+
+check.test("the watcher asks no block to pause, since its plugin sees to that", function()
+  local log = idle_blocks({ sessions = "attached", cover = "panes" })
+  world.calls, world.apps = {}, {}
+  for _ = 1, 6 do
+    world.handlers.client_disconnected()
+    timers()
+  end
+  check.eq(asked("client.list", "kinds"), {})
+  local text = log()
+  check.eq({ text:find("started 2 saver", 1, true) ~= nil, text:find("pause", 1, true) }, { true, nil })
 end)
 
 -- Another host

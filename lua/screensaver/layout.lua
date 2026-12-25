@@ -301,6 +301,7 @@ end
 ---@field ends? table<integer, "near"|"far"|"both"> The ends that this drag has moved, by axis.
 ---@field loose? boolean Whether it was dragged, and is left where it is until that seems to be over.
 ---@field put? boolean Whether it was put back over its pane since that drag, which may go on.
+---@field focused_in? string The window that it has the focus of, when it does.
 
 ---Take note of a saver that someone may have dragged.
 ---@param hold ScreensaverHold
@@ -439,6 +440,7 @@ function M.moved(window, options, covers, holds, settled)
         hold = { seen = saver.bounds }
         holds[id] = hold
       end
+      hold.focused_in = id == window.focused_block_id and window.window_id or nil
       local ends = dragged(hold, saver.bounds, layers[spot] and layers[spot].kind ~= "tiled")
       if next(ends) then
         dragging = true

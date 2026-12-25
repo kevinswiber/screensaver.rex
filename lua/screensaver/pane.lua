@@ -7,6 +7,7 @@ local Platform = require("screensaver.platform")
 
 local M = {}
 
+-- The type of block that a saver runs in, unless it is a type of block itself.
 M.FLAVOR = "com.superlogical.terminal.shell"
 -- The error `show` gives for a session with nothing to cover.
 M.NO_WINDOW = "The session has no window"
@@ -32,14 +33,41 @@ local function encode(value)
   return json
 end
 
+---Whether the server can make a type of block. If it can't be asked, opening one tells instead.
+---@param name string
+---@return boolean
+local function has_block_type(name)
+  local result = rex.call("block_creator.list")
+  for _, creator in ipairs(result and result.creators or {}) do
+    for _, flavor in ipairs(creator.flavors or {}) do
+      if flavor.flavor == name then
+        return true
+      end
+    end
+  end
+  return result == nil
+end
+
 ---Get a saver ready to run, or raise an error when it can't. What it needs is read once, here, so
 ---that nothing can go wrong between one pane and the next.
 ---@param saver ScreensaverSaver
 ---@param options ScreensaverOptions
 ---@param remote? boolean Whether the session is on another host, where this plugin's files aren't.
----@return fun(place: ScreensaverPlace): table run Gives the terminal options that run it in a place.
----  It is told where it is so that it can leave things as they were.
+---@return fun(place: ScreensaverPlace): table run Gives the options of the block that runs it in a
+---  place. It is told where it is so that it can leave things as they were.
 local function prepare(saver, options, remote)
+  if saver.block then
+    local named = 'the "' .. saver.name .. '" saver is a ' .. saver.block .. " block, "
+    if remote then
+      error(named .. "which can't open on another host", 0)
+    end
+    if not has_block_type(saver.block) then
+      error(named .. "and this server has no such block type", 0)
+    end
+    return function()
+      return saver.options or {}
+    end
+  end
   if saver.command then
     -- Through the login shell, so that the program is found on the person's PATH.
     if options.cover ~= "panes" or remote or Platform.windows then
@@ -101,6 +129,7 @@ end
 ---@field focus boolean Whether it has the focus.
 ---@field already? boolean Whether it was showing before.
 ---@field pause_file? string The file that asks the program in it to pause.
+---@field place? ScreensaverPlace How to leave things, when the saver can't see to that on its way out.
 
 ---Open savers over a session's active window: one over all of it, or one over each of its panes,
 ---as the `cover` option says. A window that already shows any keeps them, and gets no more, except
@@ -142,12 +171,17 @@ function M.show(session_id, savers, options, remote, covers, pause_path)
 
   -- All of them are ready before any opens, so that a saver that can't run leaves no pane without one.
   local failed ---@type string?
-  local ready = {} ---@type { name: string, pauses: boolean?, run: fun(place: ScreensaverPlace): table }[]
+  local ready = {} ---@type { name: string, flavor: string, pauses: boolean?, run: fun(place: ScreensaverPlace): table }[]
   for _, saver in ipairs(savers) do
     if #ready < #spots then
       local ok, run = pcall(prepare, saver, options, remote)
       if ok then
-        ready[#ready + 1] = { name = saver.name, pauses = saver.command and saver.pause_file, run = run }
+        ready[#ready + 1] = {
+          name = saver.name,
+          flavor = saver.block or M.FLAVOR,
+          pauses = saver.command and saver.pause_file,
+          run = run,
+        }
       else
         failed = tostring(run)
       end
@@ -157,20 +191,29 @@ function M.show(session_id, savers, options, remote, covers, pause_path)
     spots = {}
   end
   local apart = not options.wake_all
-  local layouts, pause_files = {}, {}
+  local layouts, pause_files, places = {}, {}, {}
   for index, spot in ipairs(spots) do
     local saver = ready[(index - 1) % #ready + 1]
-    local block_options = saver.run({
+    local place = {
       session = session_id,
       window = window_id,
       focused = apart and spot.block_id or window.focused_block_id,
       apart = apart or nil,
-    })
+    }
+    local block_options = saver.run(place)
+    if saver.flavor ~= M.FLAVOR then
+      places[index] = place
+    end
     if pause_path and saver.pauses and not remote then
       pause_files[index] = pause_path()
       block_options.env = { SCREENSAVER_PAUSE_FILE = pause_files[index] }
     end
-    layouts[index] = rex.layout.block({ flavor = M.FLAVOR, label = Layout.LABEL, options = block_options })
+    layouts[index] = rex.layout.block({
+      flavor = saver.flavor,
+      label = Layout.LABEL,
+      -- An empty table could reach a block's plugin as a list, which it can refuse.
+      options = next(block_options) ~= nil and block_options or nil,
+    })
   end
 
   local ended ---@type RexSessionZoomBlockResult?
@@ -184,6 +227,7 @@ function M.show(session_id, savers, options, remote, covers, pause_path)
   end
   local opened = {} ---@type { layer_id: string, spot: ScreensaverSpot }[]
   for index, spot in ipairs(spots) do
+    local saver = ready[(index - 1) % #ready + 1]
     local result
     result, err = rex.call("session.new_layer", {
       session_id = session_id,
@@ -203,13 +247,18 @@ function M.show(session_id, savers, options, remote, covers, pause_path)
       panes[#panes + 1] = {
         block_id = block_id,
         layer_id = result.layer_id,
-        saver = ready[(index - 1) % #ready + 1].name,
+        saver = saver.name,
         covers = spot.block_id,
         focus = spot.focus,
         pause_file = pause_files[index],
+        place = places[index],
       }
     else
       failed = err or "Rex opened no pane"
+      if saver.flavor ~= M.FLAVOR then
+        -- Its plugin can refuse the options, and says so in words that don't name the saver.
+        failed = 'the "' .. saver.name .. '" saver: ' .. failed
+      end
     end
   end
   if #panes == 0 then

@@ -13,7 +13,7 @@ It ships with six savers, all on black:
 - `pipes`: pipes that grow and turn until they fill the screen, then start over.
 - `starfield`: a flight through stars that brighten and speed up as they pass.
 
-Savers are plain Lua files, so you can add your own, and any terminal program can be a saver too.
+Savers are plain Lua files, so you can add your own. Any terminal program can be a saver too, and so can a [block from a Rex plugin](#a-rex-block).
 
 It works across Rex, whatever is running in your panes: a shell, an editor, a coding agent.
 
@@ -27,7 +27,7 @@ Tested on 2026-12-19 with these versions of the Rex server and CLI:
 
 | System | Rex |
 | --- | --- |
-| macOS | 1.1.0-preview.2 (on 2026-12-21), 1.1.0-snapshot.3518 and 1.0.2-snapshot.3416 |
+| macOS | 1.1.0-snapshot.3792 (on 2026-12-24), 1.1.0-preview.2 (on 2026-12-21), 1.1.0-snapshot.3518 and 1.0.2-snapshot.3416 |
 | Windows 11 | 1.1.0-snapshot.3518 |
 | Ubuntu 26.10, as another host | 1.1.0-snapshot.3507 |
 
@@ -134,7 +134,7 @@ opts = { cover = "panes", saver = "random" }
 - Your own floating panes get savers too, unless they are minimized. The panes hidden behind a zoomed one get none, but a floating pane goes back to its own size first, since Rex ends its zoom when a saver takes the focus.
 - Each saver is a program of its own, so a window with many panes takes more of the CPU.
 - `dvd` needs a pane larger than its logo, which is 25 columns by 9 rows. In a smaller one the logo is cut off and stays put.
-- On Windows, or started by hand on another host, a saver that is a [program](#any-terminal-program) relies on the watcher to close the others. Where there is none, quitting it closes only that one. **Stop Screensaver** closes the rest.
+- On Windows, or started by hand on another host, a saver that is a [program](#any-terminal-program) relies on the watcher to close the others. Where there is none, quitting it closes only that one. **Stop Screensaver** closes the rest. A [Rex block](#a-rex-block) relies on the watcher everywhere.
 
 ### Savers that wake on their own
 
@@ -150,6 +150,7 @@ opts = { cover = "panes", wake_all = false, wake = { "key", "click" } }
 - Going idle again covers the panes that are bare, from a new shuffle, so a saver that is still up can turn up twice. Idle time is for the whole machine, so a pane you aren't using stays bare while you work in another.
 - A saver and its pane are resized together, whichever one you drag, and the saver closes with its pane. Where the pane can't follow, as at the edge of the window, the saver goes back once you let go. Zooming a pane closes the savers over the ones it hides. This takes the watcher, and doesn't reach other hosts.
 - A saver that is a [program](#any-terminal-program) closes on its own quit keys, and nothing else. On Windows and other hosts, Rex picks the pane that gets the focus then.
+- A saver that is a [Rex block](#a-rex-block) closes when its plugin says so, and nothing else. The watcher then gives the focus to the pane under it.
 - With `cover = "window"`, this is for each session: the one you touch wakes, and the others stay covered.
 
 ### Observing viewers
@@ -166,7 +167,19 @@ With `sessions = "attached"`, pausing is on by default for commands that declare
 
 The watcher passes a unique absolute path under the default state directory to each new cooperative local idle command. Use an absolute `state_dir` if you override it. Before requesting a pause, the watcher checks that the same saver block still exists in that session. It refreshes an empty file every three seconds while no apps are attached. On return, uncertainty, or dismissal it releases the signal. The consumer should keep the last frame visible, continue accepting input and resume when the file disappears or reaches eight seconds old. This also recovers if the watcher dies. A log entry confirms a request, not that the program honored it.
 
-Lua savers, manual starts, inherited blocks, other servers and `sessions = "all"` are excluded. A hidden app that stays connected still counts as a viewer. See [the measurements](docs/viewer-observer.md#cooperative-pause).
+Lua savers, manual starts, inherited blocks, other servers and `sessions = "all"` are excluded. So are [Rex blocks](#pausing-a-rex-block), which don't need this. A hidden app that stays connected still counts as a viewer. See [the measurements](docs/viewer-observer.md#cooperative-pause).
+
+### Pausing a Rex block
+
+The watcher only knows which apps are attached to a session. Rex.app attaches to every session, whichever one you have selected. So a command saver in a session you aren't looking at keeps drawing.
+
+A saver that is a [Rex block](#a-rex-block) can do better. Rex tells the block's plugin when no app has the block open, and the plugin can stop drawing until one does.
+
+- With Rex.app, this also covers an app that has another session selected.
+- A block in a session that nobody has selected doesn't start its program until someone selects it.
+- It still doesn't cover a hidden tab, a pane behind a zoomed one, a minimized window or a hidden app. Rex.app keeps the block open in all of those.
+
+This is up to the plugin. The watcher gives a block no pause file and asks nothing of it, and `pause_unseen` doesn't change that.
 
 ### What wakes a saver
 
@@ -194,7 +207,7 @@ With `wake_all = false`, only input in a saver's own pane counts, and the pointe
 Either way:
 
 - `wake` doesn't change what keeps a saver from starting: moving the pointer still counts as being there.
-- A program run as a saver also closes on its own quit keys, whatever `wake` says.
+- A program or a Rex block run as a saver also closes on its own quit keys, whatever `wake` says.
 
 ## Sessions on other hosts
 
@@ -211,6 +224,7 @@ opts = { hosts = { "build", "lab" } }
 - The watcher connects to each host when you go idle. Only name hosts that let you in without asking, such as with an SSH key that needs no touch or passphrase. Otherwise the prompt comes up while you are away.
 - A host that can't be reached is noted in the log and skipped.
 - A saver that is a [program](#any-terminal-program) runs on the host, which may not have it. On idle, hosts get one of the Lua savers from your `saver` option instead, or `dvd`.
+- A saver that is a [Rex block](#a-rex-block) stays on this server. Hosts get a Lua saver in its place in the same way, and choosing the block by name there is an error.
 - **Stop Screensaver** closes the savers on the host whose session you run it in.
 
 ## Windows
@@ -350,6 +364,39 @@ These all make good savers, and are in Homebrew:
 
 For `astroterm`, add `"--city"` and a city's name for the sky above it.
 
+### A Rex block
+
+A Rex plugin can add block types of its own. Name one in the `savers` option, and it plays in the floating pane in place of a terminal:
+
+```lua
+opts = {
+  saver = "hubble",
+  savers = {
+    hubble = { block = "dev.swiber.hubble.field", options = { seed = 101 }, title = "Hubble" },
+  },
+}
+```
+
+| Field | Description |
+| --- | --- |
+| `block` | Required. The full name of the block type, which has at least three parts with dots between them. |
+| `options` | The block's options. Rex passes them to the plugin as they are, and the plugin says what they can be. |
+| `title` | The name to show in the list of savers. |
+
+A saver has a `block`, a `command` or a `path`, and only one of them.
+
+Use a block when a plugin offers one for what you want to show. Its plugin hears when no app has the block open and can [stop drawing](#pausing-a-rex-block). A terminal program can only be told that [no app is attached](#pausing-a-command-saver). This example is the Hubble block from [hubble.rex](https://github.com/kevinswiber/hubble.rex).
+
+Your Rex config has to load the plugin. To see the block types your server has:
+
+```fish
+rex block types
+```
+
+- A block closes on the keys its plugin chooses. The watcher also closes it when you are active again, unless `wake_all` is `false`.
+- A block type your server doesn't have is an error that names the saver and the type. You see it when you start the saver yourself. When you go idle it goes in `watcher.log`.
+- With `cover = "panes"`, a saver whose block type is missing is left out, and the others cover its panes.
+
 ### Omarchy's screensaver
 
 [Omarchy](https://omarchy.org)'s screensaver animates text with [`ttfx`](https://github.com/omacom/ttfx), which has dozens of effects. `ttfx` plays one effect and exits, so [`examples/ttfx`](examples/ttfx) has a script that plays them one after another, in random order, until you press a key.
@@ -407,7 +454,9 @@ To add a platform for good, add a provider to `idle.lua`. The start and wake rul
 
 - On Windows with Rex 1.0.1, a console window may flash when the config loads. Newer versions keep it hidden.
 - On macOS and Windows, any pointer movement wakes the saver, however small, unless [`wake`](#what-wakes-a-saver) leaves `"move"` out or `wake_all` is `false`.
-- A saver is a terminal, so it draws in cells: block characters and 24-bit color, no images.
+- A Lua saver draws in cells: block characters and 24-bit color, no images.
+- A Rex block knows nothing of the panes and savers around it. When it closes itself, the watcher closes the other savers and gives the focus back. With `watch = false` it closes alone, and Rex picks the pane that gets the focus. **Stop Screensaver** closes the rest.
+- Rex also picks that pane, watcher or not, when you start a block over the whole window yourself and close it with a key. It does the same for a [program](#any-terminal-program) that ends itself with `cover = "window"`. In a window with several panes, that may not be the one you were in.
 - A saver that you run in a pane of your own is only noticed on macOS and Linux, in a session on this machine, and when it was started the way its `command` says, with the same arguments first. A `command` that starts with `env` is known by the command `env` runs. On Windows, and in a session on another host, the idle saver covers it.
 
 ## Development
@@ -416,6 +465,7 @@ To add a platform for good, add a provider to `idle.lua`. The start and wake rul
 tests/run.sh              # every runtime: luajit, lua, and rex
 tests/integration.sh      # only the integration test
 tests/panes.sh            # only the one for savers over panes
+tests/blocks.sh           # only the one for savers that are Rex blocks
 pwsh tests/integration.ps1  # the integration test on Windows
 stylua . && luacheck . && lua-language-server --check . --checklevel=Warning
 ```
@@ -423,7 +473,7 @@ stylua . && luacheck . && lua-language-server --check . --checklevel=Warning
 - `tests/logic_spec.lua` tests the code that never calls Rex: the screen, input, the idle policy and providers, options, the saver registry, savers started by hand, and the savers that ship.
 - `tests/setup_spec.lua` tests `setup()` and the actions against a stand-in for Rex's Lua API.
 - `tests/scripts_spec.lua` tests the scripts that run beside a server and in its panes, against a stand-in too.
-- `tests/integration.sh` starts a scratch Rex server with a made-up idle clock, and a second one that stands in for another host, and checks that savers start, draw, wake, and stay away. `tests/panes.sh` does the same for savers over panes. Neither talks to your own Rex server. `tests/integration.ps1` is a shorter version for Windows, where the other tests don't run.
+- `tests/integration.sh` starts a scratch Rex server with a made-up idle clock, and a second one that stands in for another host, and checks that savers start, draw, wake, and stay away. `tests/panes.sh` does the same for savers over panes, and `tests/blocks.sh` for savers that are Rex blocks, with the small plugin in `tests/block/`. Where Rex can't load plugins like that, `tests/blocks.sh` says so and stops. None of them talks to your own Rex server. `tests/integration.ps1` is a shorter version for Windows, where the other tests don't run.
 
 `tests/config.lua` loads your checkout, to try an action in your own session without installing anything:
 
@@ -442,7 +492,7 @@ rex do lua/screensaver/run.lua saver=dvd
 | `lua/screensaver/init.lua` | `setup()`, the actions, and starting the watcher |
 | `lua/screensaver/watch.lua` | The watcher script: idle start, wake |
 | `lua/screensaver/host.lua`, `bundle.lua` | Savers on another host: the script that shows them, and packing a saver to send there |
-| `lua/screensaver/run.lua`, `leave.lua` | The script that runs a Lua saver in its pane, and what a saver does on its way out |
+| `lua/screensaver/run.lua`, `leave.lua` | The script that runs a Lua saver in its pane, and what a saver does on its way out, or the watcher does for a Rex block |
 | `lua/screensaver/pane.lua`, `layout.lua` | Opening, finding, and closing the floating panes, and where they go |
 | `lua/screensaver/byhand.lua` | Finding savers that someone runs in a pane of their own |
 | `lua/screensaver/policy.lua`, `idle.lua`, `idle.ps1` | When to start and wake, and where idle time comes from |

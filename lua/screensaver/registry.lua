@@ -9,13 +9,15 @@ local M = {}
 M.builtin_dir = Platform.directory(debug.getinfo(1, "S").source) .. "savers"
 M.builtin = { "dvd", "fire", "life", "matrix", "pipes", "starfield" }
 
----@class ScreensaverSaver
+---@class ScreensaverSaver Has just one of `path`, `command`, and `block`.
 ---@field name string
 ---@field title string
 ---@field source "option"|"dir"|"builtin"
 ---@field path? string A Lua saver's file.
----@field pause_file? boolean Accepts SCREENSAVER_PAUSE_FILE.
 ---@field command? string[] Any other program, and its arguments.
+---@field pause_file? boolean Whether that program accepts SCREENSAVER_PAUSE_FILE.
+---@field block? string A type of Rex block, such as one that a plugin provides.
+---@field options? table The options for that block.
 
 ---@param path string
 ---@return boolean
@@ -52,6 +54,8 @@ function M.find(options, name)
       path = entry.path and Options.expand(entry.path) or nil,
       command = entry.command,
       pause_file = entry.pause_file,
+      block = entry.block,
+      options = entry.options,
     }
   end
   if options.dir and readable(options.dir .. "/" .. name .. ".lua") then
@@ -153,8 +157,8 @@ function M.choose(options, exec, random)
   return draw(options, allowed(options, exec), random)
 end
 
----The savers to start now in a session on another host. A command saver may not be installed
----there, so it stands aside for one written in Lua, which can be sent.
+---The savers to start now in a session on another host. A command may not be installed there, nor the
+---plugin that provides a block, so they stand aside for savers written in Lua, which can be sent.
 ---@param options ScreensaverOptions
 ---@param exec ScreensaverExec `rex.exec`.
 ---@param random fun(count: integer): integer `math.random`.

@@ -21,6 +21,7 @@ local Policy = require("screensaver.policy")
 local Layout = require("screensaver.layout")
 local Registry = require("screensaver.registry")
 local Screen = require("screensaver.screen")
+local Token = require("screensaver.token")
 local Tty = require("screensaver.tty")
 
 -- Options that touch nothing outside the checkout.
@@ -622,28 +623,27 @@ check.test("on Windows a helper says the idle time, and tells the pointer from t
 end)
 
 check.test("in a Windows service the idle time comes from the reporter's file, while it is fresh", function()
-  local dir = os.tmpname()
-  os.remove(dir)
-  -- The report is next to this name, so that no directory has to be made.
-  local state_dir = assert(dir:match("^(.*)[/\\][^/\\]*$"))
-  local report = state_dir .. "/idle.txt"
-  if io.open(report, "r") then
-    error(report .. " is in the way")
-  end
   on_platform(true, WINDOWS_ENV, function()
-    local provider, says = windows_provider({ state_dir = state_dir })
+    local provider, says = windows_provider()
     says("service\r\n")
     local _, why = provider.seconds()
     check.eq(tostring(why):find("windows/idle-reporter.ps1", 1, true) ~= nil, true)
+    -- The report's name is always the same, so stand in a file that no other run of this shares.
+    local path, read = os.tmpname(), Token.read
+    ---@diagnostic disable-next-line: duplicate-set-field
+    Token.read = function(name)
+      return read(name == "/nonexistent/screensaver-test/idle.txt" and path or name)
+    end
     local function reported(time)
-      local file = assert(io.open(report, "w"))
+      local file = assert(io.open(path, "w"))
       file:write(time .. " 61.5 300.5\n")
       file:close()
       return (provider.seconds())
     end
     local fresh, rest = reported(os.time()), provider.since({ "key", "click", "scroll" })
     local stale = reported(os.time() - 60)
-    os.remove(report)
+    Token.read = read
+    os.remove(path)
     check.eq({ fresh, rest, stale }, { 61.5, 300.5, nil })
   end)
 end)
@@ -664,7 +664,8 @@ check.test("the defaults start the DVD saver after five minutes, over the whole 
 end)
 
 check.test("resolving resolved options changes nothing", function()
-  local once = options({ saver = { "dvd", "pipes" }, savers = { pipes = { command = { "pipes.sh" } } }, key = "f6" })
+  local savers = { pipes = { command = { "pipes.sh" } }, field = { block = "a.b.c", options = { seed = 101 } } }
+  local once = options({ saver = { "dvd", "pipes" }, savers = savers, key = "f6" })
   check.eq(Options.resolve(once), once)
 end)
 
@@ -696,6 +697,46 @@ check.test("a typo is an error that names the option", function()
   check.raises(function()
     Options.resolve({ hosts = "build" })
   end, "the hosts option must be")
+end)
+
+check.test("a saver is a path, a command, or a block, with only what goes with that", function()
+  local TYPE = "dev.swiber.hubble.field"
+  for name, right in pairs({
+    bare = { block = TYPE },
+    whole = { block = TYPE, options = { seed = 101 }, title = "Hubble" },
+    plain = { block = TYPE, options = {} },
+    deep = { block = "a-b.c_d.e.f" },
+    lua = { path = "a.lua", title = "A" },
+    program = { command = { "a" }, pause_file = true },
+  }) do
+    check.eq(options({ savers = { [name] = right } }).savers[name], right)
+  end
+  for name, wrong in pairs({
+    two_kinds = { block = TYPE, command = { "a" } },
+    two_others = { block = TYPE, path = "a.lua" },
+    all_three = { block = TYPE, path = "a.lua", command = { "a" } },
+    no_kind = { title = "Hubble" },
+    only_options = { options = { seed = 101 } },
+    short = { block = "swiber.hubble" },
+    one_word = { block = "hubble" },
+    empty = { block = "" },
+    empty_label = { block = "dev..field" },
+    trailing_dot = { block = "dev.hubble." },
+    leading_dot = { block = ".hubble.field" },
+    spaced = { block = "dev.swiber.hubble field" },
+    not_text = { block = { TYPE } },
+    not_a_table = { block = TYPE, options = "seed=101" },
+    options_of_command = { command = { "a" }, options = { seed = 101 } },
+    options_of_path = { path = "a.lua", options = { seed = 101 } },
+    paused = { block = TYPE, pause_file = true },
+    not_paused = { block = TYPE, pause_file = false },
+    paused_path = { path = "a.lua", pause_file = true },
+    bad_title = { block = TYPE, title = 5 },
+  }) do
+    check.raises(function()
+      Options.resolve({ savers = { [name] = wrong } })
+    end, '{ block = "a.block.type", options = { ... } }, or false (see "' .. name .. '")')
+  end
 end)
 
 check.test("everything wakes a saver unless the wake option says what does", function()
@@ -741,6 +782,23 @@ check.test("the savers option adds a Lua saver or a command, and hides a saver",
   ---@cast pipes -nil
   check.eq({ pipes.title, pipes.command, pipes.path }, { "Pipes", { "pipes.sh", "-t", "1" }, nil })
   check.eq({ Registry.find(resolved, "dvd") }, { nil, 'The "dvd" saver is turned off' })
+end)
+
+check.test("the savers option adds a block, with its options as they were given", function()
+  local given = { seed = 101, colors = { "red", "blue" } }
+  local resolved = options({
+    savers = {
+      hubble = { block = "dev.swiber.hubble.field", options = given, title = "Hubble" },
+      bare = { block = "a.b.c" },
+    },
+  })
+  check.eq({ Registry.find(resolved, "hubble") }, {
+    { name = "hubble", title = "Hubble", source = "option", block = "dev.swiber.hubble.field", options = given },
+  })
+  check.eq(
+    { Registry.find(resolved, "bare") },
+    { { name = "bare", title = "bare", source = "option", block = "a.b.c" } }
+  )
 end)
 
 check.test("an unknown or malformed name is an error", function()
@@ -828,6 +886,11 @@ check.test("another host gets a saver that can be sent there", function()
   check.eq(portable("pipes"), { "pipes" })
   check.eq(portable({ "fire", "clock" }), { "fire" })
   check.eq(portable("clock"), { "dvd" })
+  check.eq(portable("random"), { "starfield" })
+  -- Nor is the plugin that provides a block.
+  savers.zoom = { block = "a.b.c" }
+  check.eq(portable({ "fire", "zoom" }), { "fire" })
+  check.eq(portable("zoom"), { "dvd" })
   check.eq(portable("random"), { "starfield" })
 end)
 
@@ -1795,12 +1858,19 @@ check.test("a pipe's pieces join up, cell after cell", function()
   state.pipes = { state.pipes[1] }
   local puts = watch_puts(screen)
   local joins, turns = 0, 0
-  play(pipes, screen, state, 400)
+  local drawn, pipe = 0, state.pipes[1]
+  play(pipes, screen, state, 400, function()
+    -- A new pipe waits for the next frame, so all that this one drew is the same pipe's.
+    for index = drawn + 1, #puts do
+      puts[index].pipe = pipe
+    end
+    drawn, pipe = #puts, state.pipes[1]
+  end)
   for index = 2, #puts do
     local from, to = puts[index - 1], puts[index]
     local dx, dy = to.x - from.x, to.y - from.y
-    -- Farther than one cell is a new pipe, begun somewhere else.
-    if math.abs(dx) + math.abs(dy) == 1 then
+    -- A new pipe begins anywhere, even right beside the end of the last one.
+    if from.pipe == to.pipe then
       local step, back = string.format("%d,%d", dx, dy), string.format("%d,%d", -dx, -dy)
       if not (OPENINGS[from.glyph][step] and OPENINGS[to.glyph][back]) then
         error(from.glyph .. " doesn't join " .. to.glyph .. " going " .. step)
@@ -1957,6 +2027,8 @@ check.test("life follows the rules, edges and all, and draws every live cell", f
   local alive = set_of(state.live)
   for generation = 1, 60 do
     alive = next_generation(alive, 21, 18)
+    -- However soon this colony starts to repeat, no other is sown over it.
+    state.ends_at = math.huge
     play(life, screen, state, 1)
     check.eq(state.generation, generation)
     check.eq(set_of(state.live), alive)
@@ -1999,6 +2071,22 @@ check.test("a colony that loops is sown over, and what died fades away", functio
   -- A few seconds after it started to repeat, and not at once.
   check.eq({ state.generation, frames > 10 and frames < 40 }, { 0, true })
   check.eq(#state.live > 3, true)
+end)
+
+check.test("a glider still on its way around is no loop", function()
+  local screen = Screen.new(16, 5)
+  local state = life.start(screen)
+  play(life, screen, state, 1)
+  for index in pairs(state.age) do
+    state.age[index] = 0
+  end
+  state.live = { 2, 19, 33, 34, 35 }
+  for _, index in ipairs(state.live) do
+    state.age[index] = 1
+  end
+  -- It moves one cell every four generations, so it is back where it began after 320.
+  play(life, screen, state, 300)
+  check.eq({ state.generation, #state.live }, { 300, 5 })
 end)
 
 -- The Matrix

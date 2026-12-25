@@ -19,6 +19,7 @@ package.path = lua_dir .. "/?.lua;" .. lua_dir .. "/?/init.lua;" .. package.path
 local ByHand = require("screensaver.byhand")
 local Idle = require("screensaver.idle")
 local Layout = require("screensaver.layout")
+local Leave = require("screensaver.leave")
 local Options = require("screensaver.options")
 local Pane = require("screensaver.pane")
 local Policy = require("screensaver.policy")
@@ -66,6 +67,9 @@ local sessions = {}
 -- what is known of it. See `Layout.moved`.
 local follows = options.cover == "panes" and not options.wake_all
 local covers, holds = {}, {}
+-- How to leave things after each saver that is a block of a Rex plugin's, by block ID. The plugin
+-- knows nothing of the panes and savers around it, so once such a saver ends, that is done here.
+local places = {}
 local viewers
 local pause_unseen = options.pause_unseen and not options.observe_viewers
 if (options.observe_viewers or options.pause_unseen) and options.sessions == "attached" then
@@ -77,7 +81,21 @@ local function forget(block_id)
   if viewers then
     viewers.remove(sessions[block_id], block_id)
   end
-  sessions[block_id], covers[block_id], holds[block_id] = nil, nil, nil
+  sessions[block_id], covers[block_id], holds[block_id], places[block_id] = nil, nil, nil, nil
+end
+
+---Where the focus goes after a saver that ended without seeing to that. Rex picks a pane itself then,
+---and not the one it was in, or the one under the saver.
+---@param block_id string
+---@return ScreensaverPlace? place Nil when that isn't known, or the saver didn't have the focus.
+local function place_after(block_id)
+  local place = places[block_id]
+  if follows then
+    local hold = holds[block_id]
+    place = hold and hold.focused_in and { window = hold.focused_in, focused = covers[block_id] }
+  end
+  -- Only the focus: which savers close with this one is the policy's to say.
+  return place and { session = sessions[block_id], window = place.window, focused = place.focused, apart = true }
 end
 
 ---Stop if a newer watcher has taken over. Until this one looks, it still hears of events, and by its
@@ -294,6 +312,7 @@ local function show()
       for _, pane in ipairs(panes or {}) do
         track(session_id, pane.block_id)
         covers[pane.block_id] = pane.covers or covers[pane.block_id]
+        places[pane.block_id] = pane.place or places[pane.block_id]
         if viewers and not pane.already and (pane.pause_file or options.observe_viewers) then
           viewers.add(session_id, pane.block_id, pane.pause_file)
         end
@@ -399,10 +418,15 @@ end)
 
 rex.on("block_closed", function(_, event)
   if event.block_id and sessions[event.block_id] and not retired() then
+    local ended = event.reason == "exit" and event.flavor and event.flavor ~= Pane.FLAVOR
+    local place = ended and place_after(event.block_id)
     forget(event.block_id)
     if Policy.closed(state, event.block_id, event.reason) then
       -- Someone touched one saver, so the person is back for all of them.
       wake()
+    end
+    if place then
+      Leave(place, event.block_id, true)
     end
   end
 end)
